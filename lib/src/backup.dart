@@ -44,7 +44,7 @@ Future<int> restoreBackup(Library lib, Storage s, Uint8List zip) async {
   var n = 0;
   for (final d in docs) {
     if (!d.pages.every((p) => got.contains(p.src))) continue;
-    lib.put(lib[d.id] == null ? d : d.copyWith(id: newId(), title: '${d.title}（控え）'), now: true);
+    lib.put(lib[d.id] == null && !lib.deleted.contains(d.id) ? d : d.copyWith(id: newId(), title: '${d.title}（控え）'), now: true);
     n++;
   }
   return n;

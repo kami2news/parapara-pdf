@@ -137,8 +137,12 @@ class Doc {
     this.spread = Spread.auto,
     this.coverAlone = true,
     this.last = 0,
+    this.mod = 0,
   });
   final String id;
+
+  /// 最後に変えた時刻（ミリ秒）。同期で、どちらの端末が変わったかを見分ける
+  final int mod;
   final String title;
   final DateTime added;
   final DateTime opened;
@@ -162,6 +166,7 @@ class Doc {
     Spread? spread,
     bool? coverAlone,
     int? last,
+    int? mod,
     List<PageRef>? pages,
   }) =>
       Doc(
@@ -175,6 +180,7 @@ class Doc {
         spread: spread ?? this.spread,
         coverAlone: coverAlone ?? this.coverAlone,
         last: last ?? this.last,
+        mod: mod ?? this.mod,
         pages: pages ?? this.pages,
       );
 
@@ -189,6 +195,7 @@ class Doc {
         'spread': spread.index,
         'cover': coverAlone,
         'last': last,
+        'mod': mod,
         'pages': [for (final p in pages) p.toJson()],
       };
   factory Doc.fromJson(Map<String, Object?> j) => Doc(
@@ -202,6 +209,7 @@ class Doc {
         spread: Spread.values[j['spread'] as int? ?? 0],
         coverAlone: j['cover'] != false,
         last: j['last'] as int? ?? 0,
+        mod: j['mod'] as int? ?? 1,
         pages: [for (final p in j['pages']! as List) PageRef.fromJson((p as Map).cast())],
       );
 }

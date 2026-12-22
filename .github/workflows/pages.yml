@@ -12,7 +12,24 @@ concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17
+        env: {POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    defaults: {run: {working-directory: server}}
+    env: {TEST_DATABASE_URL: 'postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
+      - run: go vet ./...
+      - run: go test -race ./...
   build:
+    needs: server
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +38,7 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - run: flutter build web --release --base-href /parapara-pdf/
+      - run: flutter build web --release --base-href /parapara-pdf/ --dart-define=API_BASE=${{ vars.API_BASE }} --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: {path: build/web}

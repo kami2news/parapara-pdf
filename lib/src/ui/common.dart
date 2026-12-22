@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../account.dart';
 import '../export.dart';
 import '../library.dart';
 import '../models.dart';
@@ -228,3 +229,9 @@ String dateLabel(DateTime d) {
   final day = '${d.month}/${d.day}（${'月火水木金土日'[d.weekday - 1]}）';
   return d.year == DateTime.now().year ? day : '${d.year}/$day';
 }
+
+String syncedText(AccountState a) => a.conflicts == 0
+    ? '同期しました'
+    : '同期しました。両方の端末で変わっていた ${a.conflicts}\u00a0冊は「（この端末の版）」として分けて残しました。';
+
+String timeLabel(DateTime d) => '${dateLabel(d)}${d.hour}:${'${d.minute}'.padLeft(2, '0')}';

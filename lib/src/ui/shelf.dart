@@ -13,6 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:km1/km1.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../account.dart';
 import '../library.dart';
 import '../models.dart';
 import '../sample.dart';
@@ -41,11 +42,25 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
   void initState() {
     super.initState();
     unawaited(_lib.sweep());
+    _life = AppLifecycleListener(onResume: () => ref.read(accountProvider.notifier).sync());
+    // 画面を出さずに済むなら、開いたときに同期する
+    WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? ref.read(accountProvider.notifier).sync() : null);
   }
 
-  void _open(Doc d) {
+  late final AppLifecycleListener _life;
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
+  }
+
+  Future<void> _open(Doc d) async {
     _lib.put(d.copyWith(opened: DateTime.now()));
-    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReaderScreen(id: d.id)));
+    await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReaderScreen(id: d.id)));
+    if (!mounted) return;
+    _lib.openId = null;
+    unawaited(ref.read(accountProvider.notifier).sync());
   }
 
   Future<void> _import(List<(String, Uint8List)> files) async {
@@ -197,6 +212,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
       wide: true,
       subtitle: all.isEmpty ? null : '${all.length}\u00a0冊・${all.fold(0, (n, d) => n + d.pages.length)}\u00a0ページ',
       actions: [
+        if (ref.watch(accountProvider).on) _SyncButton(onSettings: () => setState(() => _tab = 1)),
         TextButton.icon(onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true), label: const Text('写真から')),
         FilledButton(onPressed: _pick, child: const Text('PDF を開く')),
       ],
@@ -257,6 +273,35 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
           ]);
         }),
       ]);
+}
+
+/// いまの同期の様子と、押したときの同期
+class _SyncButton extends ConsumerWidget {
+  const _SyncButton({required this.onSettings});
+  final VoidCallback onSettings;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (label, icon) = switch (ref.watch(accountProvider).phase) {
+      SyncPhase.running => ('同期しています', Km1BIconName.sync),
+      SyncPhase.needsLogin => ('ログインし直す', Km1BIconName.warning),
+      SyncPhase.full => ('容量がいっぱい', Km1BIconName.warning),
+      SyncPhase.failed => ('同期できていません', Km1BIconName.warning),
+      _ => ('同期', Km1BIconName.sync),
+    };
+    return TextButton.icon(
+      onPressed: () async {
+        final p = ref.read(accountProvider).phase;
+        if (p == SyncPhase.needsLogin || p == SyncPhase.full) return onSettings();
+        await ref.read(accountProvider.notifier).sync();
+        final b = ref.read(accountProvider);
+        if (!context.mounted) return;
+        if (b.phase == SyncPhase.idle) toast(context, syncedText(b));
+        if (b.message != null) toast(context, b.message!);
+      },
+      icon: Km1BIcon(icon, inherit: true),
+      label: Text(label),
+    );
+  }
 }
 
 /// 本棚の 1 冊。表紙の上を横になぞると、開かずに中をぱらぱら見られる。

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -110,6 +111,14 @@ class Library extends Notifier<LibraryState> {
   late Storage _s;
   final Map<String, Timer> _pending = {};
 
+  // ---- 同期の記録 ----
+  Map<String, int> _base = {};
+  Set<String> _deleted = {};
+  int _holds = 0;
+
+  /// 読む画面で開いている書類。同期はこれを書き換えない
+  String? openId;
+
   @override
   LibraryState build() {
     _s = ref.watch(storageProvider);
@@ -122,6 +131,8 @@ class Library extends Notifier<LibraryState> {
       }
     }
     final set = _s.loadSettings();
+    _base = (jsonDecode(set['syncBase'] ?? '{}') as Map).cast();
+    _deleted = {...(jsonDecode(set['syncDeleted'] ?? '[]') as List).cast<String>()};
     return LibraryState(
       docs: docs,
       penOnly: set['penOnly'] == '1',
@@ -133,6 +144,18 @@ class Library extends Notifier<LibraryState> {
 
   /// 書類を置き換える。保存は少し待ってまとめる（1 画ごとに書かない）。
   void put(Doc d, {bool now = false}) {
+    final old = state.docs[d.id];
+    // 開いた時刻だけの違いは、同期の対象にしない
+    final same = old != null &&
+        identical(old.pages, d.pages) &&
+        (old.title, old.folder, old.pinned, old.rtl, old.spread, old.coverAlone, old.last) ==
+            (d.title, d.folder, d.pinned, d.rtl, d.spread, d.coverAlone, d.last);
+    // 時計が戻っても、必ず前より大きくする
+    if (!same) d = d.copyWith(mod: math.max(DateTime.now().millisecondsSinceEpoch, (old?.mod ?? 0) + 1));
+    _put(d, now: now);
+  }
+
+  void _put(Doc d, {bool now = false}) {
     state = state.copyWith(docs: {...state.docs, d.id: d});
     _pending.remove(d.id)?.cancel();
     if (now) {
@@ -146,6 +169,55 @@ class Library extends Notifier<LibraryState> {
     _pending.remove(id)?.cancel();
     final d = state.docs[id];
     if (d != null) await _s.saveDoc(id, jsonEncode(d.toJson()));
+  }
+
+  Map<String, Doc> get docs => state.docs;
+  Set<String> get deleted => Set.of(_deleted);
+  int? base(String id) => _base[id];
+
+  Future<void> _saveSync() async {
+    await _s.saveSetting('syncBase', jsonEncode(_base));
+    await _s.saveSetting('syncDeleted', jsonEncode([..._deleted]));
+  }
+
+  Future<void> setBase(String id, int mod) async {
+    _base[id] = mod;
+    _deleted.remove(id);
+    await _saveSync();
+  }
+
+  Future<void> forgetBase(String id) async {
+    if (_base.remove(id) == null && !_deleted.contains(id)) return;
+    _deleted.remove(id);
+    await _saveSync();
+  }
+
+  Future<void> resetBases() async {
+    _base = {};
+    _deleted = {};
+    await _saveSync();
+  }
+
+  /// 同期先の書類を、この端末に入れる
+  Future<void> applyRemote(Doc d, int mod) async {
+    final opened = state.docs[d.id]?.opened;
+    _put(d.copyWith(mod: mod, opened: opened), now: true);
+    await setBase(d.id, mod);
+  }
+
+  Future<void> removeByRemote(String id) async {
+    await _drop(id);
+    await forgetBase(id);
+  }
+
+  /// 同期で受け取った PDF は、書類に入るまで「使われていない」ように見える。その間は片付けない
+  Future<T> holdSweep<T>(Future<T> Function() run) async {
+    _holds++;
+    try {
+      return await run();
+    } finally {
+      _holds--;
+    }
   }
 
   /// 待っている保存をすぐ書く
@@ -206,7 +278,8 @@ class Library extends Notifier<LibraryState> {
     final now = DateTime.now();
     final d = Doc(id: newId(), title: title, added: now, opened: now, folder: folder, pages: pages);
     put(d, now: true);
-    return d;
+    // 保存で版の番号が付くので、付いた後の物を返す
+    return state.docs[d.id]!;
   }
 
   Future<List<PageRef>> memo(MemoKind kind, double w, double h) async => addPdf(await memoPdf(kind, w, h), memo: true);
@@ -216,14 +289,25 @@ class Library extends Notifier<LibraryState> {
   Doc duplicate(Doc d) => addDoc('${d.title} の写し', [for (final p in d.pages) p.copyWith(id: newId())], folder: d.folder);
 
   Future<void> remove(String id) async {
+    // 同期したことのある書類は、消したことをほかの端末にも伝える
+    if (_base.containsKey(id)) {
+      _deleted.add(id);
+      await _saveSync();
+    }
+    await _drop(id);
+    await sweep();
+  }
+
+  Future<void> _drop(String id) async {
     _pending.remove(id)?.cancel();
     state = state.copyWith(docs: {...state.docs}..remove(id));
     await _s.deleteDoc(id);
-    await sweep();
   }
 
   /// どの書類からも使われていない PDF 本体を消す
   Future<void> sweep() async {
+    // 同期の途中と、書類を開いている間（消したページを元に戻せるように）は片付けない
+    if (_holds > 0 || openId != null) return;
     final used = {for (final d in state.docs.values) for (final p in d.pages) p.src};
     for (final id in await _s.pdfIds()) {
       if (used.contains(id)) continue;

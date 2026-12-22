@@ -79,6 +79,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _lib.openId = widget.id;
     _page = _doc.last.clamp(0, _doc.pages.length - 1);
     unawaited(_warm());
   }
@@ -86,6 +87,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
   @override
   void dispose() {
     _closed = true;
+    if (_lib.openId == widget.id) _lib.openId = null;
     WidgetsBinding.instance.removeObserver(this);
     _focus.dispose();
     _query.dispose();

@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:km1/km1.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../account.dart';
 import '../backup.dart';
 import '../library.dart';
+import 'account_group.dart';
 import 'common.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -37,7 +39,9 @@ class SettingsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(libraryProvider);
     final lib = ref.read(libraryProvider.notifier);
+    final a = ref.watch(accountProvider);
     return Km1Page(title: '設定', children: [
+      if (ref.watch(cloudProvider).available || a.on) const AccountGroup(),
       Km1SettingGroup(title: '読む・書く', children: [
         Km1SettingRow(
           title: 'ペンだけで書く',
@@ -63,7 +67,7 @@ class SettingsPage extends ConsumerWidget {
       Km1SettingGroup(title: '本棚の控え', children: [
         Km1SettingRow(
           title: '控えを作る',
-          description: '書類はこの端末の中だけにあります。すべての書類と書き込みを 1\u00a0つの ZIP にします。ほかの端末に移すときにも使います。',
+          description: 'すべての書類と書き込みを 1\u00a0つの ZIP にします。ほかの端末に移すときにも使えます。',
           control: OutlinedButton.icon(
               onPressed: () => _backup(context, ref), icon: const Km1BIcon(Km1BIconName.download, inherit: true), label: const Text('控えを作る')),
         ),
@@ -84,7 +88,7 @@ class SettingsPage extends ConsumerWidget {
       Km1SettingGroup(title: 'このアプリについて', children: [
         Km1SettingRow(
           title: 'ぱらぱらPDF 1.0.0',
-          description: '個人が作ったアプリです。セイコーエプソン株式会社・エプソン販売株式会社とは関係ありません。書類は外に送りません。',
+          description: '個人が作ったアプリです。セイコーエプソン株式会社・エプソン販売株式会社とは関係ありません。ログインして同期を使うときだけ、書類をぱらぱらPDF のサーバーに送ります。',
           control: OutlinedButton(
               onPressed: () => showLicensePage(context: context, applicationName: 'ぱらぱらPDF', applicationVersion: '1.0.0'),
               child: const Text('ライセンスを見る')),
