@@ -1,6 +1,6 @@
 # 同期サーバー
 
-ぱらぱらPDF の書類を、端末どうしでそろえる。Go（Gin）・PostgreSQL・S3 互換の置き場（Cloudflare R2 を想定）。
+ぱらぱらPDF の書類を、端末どうしでそろえる。Go（Gin）・PostgreSQL・S3 互換の置き場（Railway の Bucket か Cloudflare R2）。
 
 - ログインは Google の ID トークンで本人を確かめ、このサーバーのログインの印（60 日、使うと延びる）にかえる。Google のほかの情報は受け取らない。
 - 書類の記録（書き込み・付箋を含む）は DB、PDF 本体は置き場。PDF は期限つきのアドレスで端末と置き場が直にやり取りする。
@@ -26,6 +26,7 @@
 | `ALLOWED_ORIGINS` | 呼んでよい Web のアドレス（既定は GitHub Pages） |
 | `APP_URL` | 支払いの後に戻る所 |
 | `S3_ENDPOINT`・`S3_BUCKET`・`S3_ACCESS_KEY_ID`・`S3_SECRET_ACCESS_KEY` | 置き場（秘密） |
+| `S3_VIRTUAL_HOST` | `1` で、置き場の名前をアドレスの頭に付ける（Railway の Bucket） |
 | `STRIPE_SECRET_KEY`・`STRIPE_WEBHOOK_SECRET` | 支払い（秘密）。空なら申し込みを出さない |
 
 Stripe の知らせの宛先は `/v1/stripe/webhook`、種類は `customer.subscription.*`。

@@ -28,6 +28,7 @@ type Config struct {
 	TrialDays     int
 	Plans         []Plan // 先頭が無料
 	S3Endpoint    string
+	S3Virtual     bool
 	S3Bucket      string
 	S3Key         string
 	S3Secret      string
@@ -74,6 +75,7 @@ func loadConfig() (Config, error) {
 		S3Bucket:      os.Getenv("S3_BUCKET"),
 		S3Key:         os.Getenv("S3_ACCESS_KEY_ID"),
 		S3Secret:      os.Getenv("S3_SECRET_ACCESS_KEY"),
+		S3Virtual:     os.Getenv("S3_VIRTUAL_HOST") == "1",
 		Plans: []Plan{
 			{ID: "free", Name: "フリー", Bytes: int64(envInt("FREE_GB", 1)) * gb},
 			{ID: "basic", Name: "ベーシック", Bytes: int64(envInt("BASIC_GB", 15)) * gb, Yen: envInt("BASIC_YEN", 480), Price: os.Getenv("STRIPE_PRICE_BASIC")},

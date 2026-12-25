@@ -29,8 +29,13 @@ func newS3(c Config) (*s3Blobs, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Railway の置き場は、置き場の名前をアドレスの頭に付ける形だけを受け付ける
+	lookup := minio.BucketLookupPath
+	if c.S3Virtual {
+		lookup = minio.BucketLookupDNS
+	}
 	m, err := minio.New(u.Host, &minio.Options{
-		Creds: credentials.NewStaticV4(c.S3Key, c.S3Secret, ""), Secure: u.Scheme == "https", Region: "auto",
+		Creds: credentials.NewStaticV4(c.S3Key, c.S3Secret, ""), Secure: u.Scheme == "https", Region: "auto", BucketLookup: lookup,
 	})
 	return &s3Blobs{m, c.S3Bucket}, err
 }

@@ -376,6 +376,18 @@ func TestS3URL(t *testing.T) {
 	t.Log(strings.Split(u, "?")[0])
 }
 
+// Railway の置き場は、名前がアドレスの頭に付く
+func TestS3Virtual(t *testing.T) {
+	s, err := newS3(Config{S3Endpoint: "https://storage.railway.app", S3Bucket: "parapara", S3Key: "k", S3Secret: "s", S3Virtual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.PutURL(context.Background(), "u1/p.pdf", 123)
+	if err != nil || !strings.HasPrefix(u, "https://parapara.storage.railway.app/u1/p.pdf?") {
+		t.Fatal(u, err)
+	}
+}
+
 // TestServe は、アプリ側の通しテストの相手をする（E2E_ADDR があるときだけ）。Google と置き場だけを代わりの物にする
 func TestServe(t *testing.T) {
 	addr := os.Getenv("E2E_ADDR")
