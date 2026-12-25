@@ -146,6 +146,16 @@ func (e *env2) pdf(tok string, u int, id string, size int64) {
 	e.want(200, tok, "POST", "/v1/pdfs/"+id+"/done", nil)
 }
 
+// 試験中は、決めた人だけが入れる
+func TestOnlyEmails(t *testing.T) {
+	e := setup(t)
+	e.a.cfg.OnlyEmails = []string{"A@example.com"}
+	e.in("a")
+	if m := e.want(403, "", "POST", "/v1/login", gin.H{"idToken": "ok-b"}); m["error"] != "closed" {
+		t.Fatal(m)
+	}
+}
+
 func TestLogin(t *testing.T) {
 	e := setup(t)
 	e.want(401, "", "POST", "/v1/login", gin.H{"idToken": "bad"})

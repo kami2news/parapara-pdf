@@ -59,6 +59,9 @@ abstract class Remote {
   Future<void> deleteData();
 }
 
+/// 試験中で、登録した人だけが使える
+class NotInvited implements Exception {}
+
 class ServerApi implements Remote {
   ServerApi(this.base, this.session, {http.Client? client}) : _http = client ?? http.Client();
   final String base;
@@ -92,7 +95,9 @@ class ServerApi implements Remote {
 
   /// Google の証明をサーバーに渡して、このアプリのログインにかえる
   static Future<(String, String)> login(String base, String idToken, {http.Client? client}) async {
-    final j = _json(_ok(await ServerApi(base, '', client: client)._send('POST', '/v1/login', {'idToken': idToken})));
+    final r = await ServerApi(base, '', client: client)._send('POST', '/v1/login', {'idToken': idToken});
+    if (r.statusCode == 403) throw NotInvited();
+    final j = _json(_ok(r));
     return (j['session']! as String, j['email']! as String);
   }
 

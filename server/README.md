@@ -24,6 +24,7 @@
 | `DATABASE_URL` | PostgreSQL |
 | `GOOGLE_CLIENT_IDS` | 受け付ける OAuth クライアント ID（`,` 区切り） |
 | `ALLOWED_ORIGINS` | 呼んでよい Web のアドレス（既定は GitHub Pages） |
+| `ONLY_EMAILS` | ログインできる人のメール（`,` 区切り）。空ならだれでも入れる。試験中に使う |
 | `APP_URL` | 支払いの後に戻る所 |
 | `S3_ENDPOINT`・`S3_BUCKET`・`S3_ACCESS_KEY_ID`・`S3_SECRET_ACCESS_KEY` | 置き場（秘密） |
 | `S3_VIRTUAL_HOST` | `1` で、置き場の名前をアドレスの頭に付ける（Railway の Bucket） |
@@ -31,7 +32,7 @@
 
 Stripe の知らせの宛先は `/v1/stripe/webhook`、種類は `customer.subscription.*`。
 置き場の CORS は、Web のアドレスからの `GET`・`PUT` と、ヘッダー `content-type` を許す。
-アプリ側は、GitHub の Actions の変数 `API_BASE` と `GOOGLE_WEB_CLIENT_ID` を入れると、設定に「アカウントと同期」が出る。
+アプリがつなぐ先は `lib/src/cloud_config.dart`。自分のサーバーを使うときは、ビルドのときに `--dart-define` で `API_BASE` と `GOOGLE_WEB_CLIENT_ID` を差し替える。空にすると、設定に「アカウントと同期」は出ない。
 
 ## テスト
 

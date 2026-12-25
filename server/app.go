@@ -122,6 +122,10 @@ func (a *App) postLogin(c *gin.Context) {
 		fail(c, 401, "login")
 		return
 	}
+	if only := a.cfg.OnlyEmails; len(only) > 0 && !slices.ContainsFunc(only, func(m string) bool { return strings.EqualFold(m, who.Email) }) {
+		fail(c, 403, "closed")
+		return
+	}
 	var id int64
 	err = a.db.GetContext(c, &id, `insert into users (google_sub,email) values ($1,$2)
 		on conflict (google_sub) do update set email=excluded.email returning id`, who.Sub, who.Email)

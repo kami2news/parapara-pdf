@@ -22,6 +22,7 @@ type Config struct {
 	DatabaseURL   string
 	GoogleClients []string // 受け付ける OAuth クライアント ID
 	Origins       []string // 呼んでよい Web のアドレス
+	OnlyEmails    []string // 空でなければ、この人たちだけがログインできる（試験中の公開）
 	AppURL        string   // 支払いの後に戻る所
 	StripeKey     string
 	StripeWebhook string
@@ -68,6 +69,7 @@ func loadConfig() (Config, error) {
 		GoogleClients: list(os.Getenv("GOOGLE_CLIENT_IDS")),
 		Origins:       list(env("ALLOWED_ORIGINS", "https://kami2news.github.io")),
 		AppURL:        env("APP_URL", "https://kami2news.github.io/parapara-pdf/"),
+		OnlyEmails:    list(os.Getenv("ONLY_EMAILS")),
 		StripeKey:     os.Getenv("STRIPE_SECRET_KEY"),
 		StripeWebhook: os.Getenv("STRIPE_WEBHOOK_SECRET"),
 		TrialDays:     envInt("TRIAL_DAYS", 90),

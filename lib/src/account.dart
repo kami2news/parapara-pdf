@@ -146,7 +146,8 @@ class Account extends Notifier<AccountState> {
   void _loginFailed(Object e) {
     if (e is GoogleSignInException && e.code == GoogleSignInExceptionCode.canceled) return;
     debugPrint('ログイン: $e');
-    _show(state.on ? SyncPhase.needsLogin : SyncPhase.off, message: 'ログインできませんでした。通信を確かめて、もう一度試してください。');
+    _show(state.on ? SyncPhase.needsLogin : SyncPhase.off, 
+        message: e is NotInvited ? '同期は試験中です。いまは、登録した人だけが使えます。' : 'ログインできませんでした。通信を確かめて、もう一度試してください。');
   }
 
   Future<void> _login(String idToken) async {
