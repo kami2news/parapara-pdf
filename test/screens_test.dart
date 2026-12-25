@@ -6,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:parapara_pdf/src/account.dart';
 import 'package:parapara_pdf/src/library.dart';
 import 'package:parapara_pdf/src/server.dart';
+import 'package:parapara_pdf/src/models.dart';
 import 'package:parapara_pdf/src/ui/settings.dart';
+import 'package:parapara_pdf/src/ui/shelf.dart';
 
 class _Cloud implements Cloud {
   _Cloud(this.used);
@@ -46,16 +48,7 @@ Widget _screen({bool login = false}) {
   if (login) s.settings.addAll({'session': 's', 'account': 'hanako@example.com', 'syncedAt': '${DateTime(2026, 12, 22, 9, 5).millisecondsSinceEpoch}'});
   return ProviderScope(
     overrides: [storageProvider.overrideWithValue(s), cloudProvider.overrideWithValue(_Cloud(640 << 20))],
-    child: Km1Shell(
-      appName: 'ぱらぱらPDF',
-      destinations: const [
-        Km1ShellDestination(icon: Km1BIconName.book, label: '本棚'),
-        Km1ShellDestination(icon: Km1BIconName.settings, label: '設定', atEnd: true),
-      ],
-      selectedIndex: 1,
-      onSelect: (_) {},
-      body: const SettingsPage(),
-    ),
+    child: const Scaffold(body: SettingsPage()),
   );
 }
 
@@ -69,5 +62,53 @@ void main() {
     expect(find.textContaining('ベーシック'), findsOneWidget);
     expect(find.text('利用中'), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  Future<void> shelf(WidgetTester t, Size size) async {
+    t.view
+      ..physicalSize = size
+      ..devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final store = MemoryStorage();
+    await t.pumpWidget(ProviderScope(
+      overrides: [storageProvider.overrideWithValue(store), cloudProvider.overrideWithValue(_Cloud(0))],
+      child: MaterialApp(theme: Km1Theme.light(), home: const ShelfScreen()),
+    ));
+    final lib = ProviderScope.containerOf(t.element(find.byType(ShelfScreen))).read(libraryProvider.notifier);
+    for (final (n, f) in [('天気図', '気象学'), ('岩石', '地学'), ('家計', '')]) {
+      lib.addDoc(n, [PageRef(id: n, src: 'x', index: 0, width: 595, height: 842)], folder: f);
+    }
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('広い画面は、左のメニューでフォルダーと設定を切り替える', (t) async {
+    await shelf(t, const Size(1280, 800));
+    expect(find.byType(DocCover), findsNWidgets(3));
+    await t.tap(find.descendant(of: find.byType(ShelfMenu), matching: find.text('気象学')));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(DocCover), findsOneWidget);
+    await t.tap(find.text('設定'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(SettingsPage), findsOneWidget);
+    await t.tap(find.text('すべて'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(DocCover), findsNWidgets(3));
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('狭い画面は、歯車から設定に入り、端末の戻るで本棚に戻る', (t) async {
+    await shelf(t, const Size(320, 640));
+    expect(t.takeException(), isNull);
+    expect(find.byType(ShelfMenu), findsNothing);
+    expect(t.getSize(find.text('本棚')).width, greaterThan(30));
+    await t.tap(find.byTooltip('設定'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(SettingsPage), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(DocCover), findsWidgets);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
   });
 }

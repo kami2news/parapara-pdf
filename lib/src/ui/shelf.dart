@@ -3,8 +3,9 @@
 //   主役の見せ方 = 読みかけの 1 冊を開いた姿で大きく、その下に厚みのある本の並び
 //   次の一歩    = PDF を開く
 //   画面の型    = 一覧 → 追加
-//   まとまり    = 操作の 2 行（題名と追加・フォルダー）・続きから・本の並び
-//   使う部品    = Km1Shell・Km1EmptyState。本（DocCover・ContinueReading・sheaf.dart）は、このアプリだけの表現
+//   まとまり    = メニュー（フォルダーと設定）・操作の 1 行・続きから・本の並び
+//   使う部品    = Km1EmptyState。移動先が本棚と設定だけなので Km1Shell は使わず、フォルダーをそのままメニューにする（ShelfMenu）。
+//                 本（DocCover・ContinueReading・sheaf.dart）は、このアプリだけの表現
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -173,16 +174,15 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
   Widget build(BuildContext context) {
     final s = ref.watch(libraryProvider);
     if (_folder != null && !s.folders.contains(_folder)) _folder = null;
-    return Km1Shell(
-      appName: 'ぱらぱらPDF',
-      destinations: const [
-        Km1ShellDestination(icon: Km1BIconName.book, label: '本棚'),
-        Km1ShellDestination(icon: Km1BIconName.settings, label: '設定', atEnd: true),
-      ],
-      selectedIndex: _tab,
-      onSelect: (i) => setState(() => _tab = i),
-      body: _tab == 1
-          ? const SettingsPage()
+    final c = context.km1;
+    void show(String? f) => setState(() {
+          _tab = 0;
+          _folder = f;
+        });
+    return LayoutBuilder(builder: (context, box) {
+      final side = box.maxWidth >= Km1Breakpoint.xl;
+      final body = _tab == 1
+          ? (side ? const SettingsPage() : _settings())
           : DropTarget(
               onDragEntered: (_) => setState(() => _dropping = true),
               onDragExited: (_) => setState(() => _dropping = false),
@@ -199,13 +199,48 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
               child: Container(
                 foregroundDecoration: BoxDecoration(
                     border: Border.all(color: _dropping ? context.km1.brandStroke : Colors.transparent, width: Km1Size.strokeThick)),
-                child: _shelf(context, s),
+                child: _shelf(context, s, side),
               ),
-            ),
-    );
+            );
+      return Scaffold(
+        backgroundColor: c.surface,
+        body: side
+            ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                ShelfMenu(
+                  docs: s.docs.values,
+                  folders: s.folders,
+                  folder: _folder,
+                  onSettings: _tab == 1,
+                  onFolder: show,
+                  openSettings: () => setState(() => _tab = 1),
+                ),
+                Expanded(child: body),
+              ])
+            : body,
+      );
+    });
   }
 
-  Widget _shelf(BuildContext context, LibraryState s) {
+  /// 狭い画面の設定。戻る操作で本棚に戻る
+  Widget _settings() => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (did, _) => did ? null : setState(() => _tab = 0),
+        child: SafeArea(
+          bottom: false,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Km1Space.xs, Km1Space.sm, Km1Space.xs, 0),
+              child: TextButton.icon(
+                  onPressed: () => setState(() => _tab = 0),
+                  icon: const Km1BIcon(Km1BIconName.arrowLeft, inherit: true),
+                  label: const Text('本棚に戻る')),
+            ),
+            const Expanded(child: SettingsPage()),
+          ]),
+        ),
+      );
+
+  Widget _shelf(BuildContext context, LibraryState s, bool side) {
     final c = context.km1;
     final all = s.docs.values.toList();
     final q = _query.trim().toLowerCase();
@@ -223,7 +258,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
         final wide = box.maxWidth >= 720;
         final pad = wide ? Km1Space.xxl : Km1Space.lg;
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _bar(c, all, s.folders, wide, pad),
+          _bar(c, all, s.folders, wide, side, pad),
           Expanded(
             child: ListView(padding: EdgeInsets.fromLTRB(pad, Km1Space.xl, pad, Km1Space.xxxl), children: [
               if (all.isEmpty)
@@ -249,8 +284,12 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
     );
   }
 
-  /// 題名・探す・追加を 1 行に、フォルダーをその下の 1 行に収める
-  Widget _bar(Km1Colors c, List<Doc> all, List<String> folders, bool wide, double pad) {
+  /// 題名・探す・追加の 1 行。左にメニューがない幅では、その下にフォルダーを並べる
+  Widget _bar(Km1Colors c, List<Doc> all, List<String> folders, bool wide, bool side, double pad) {
+    void sort() => setState(() => _byName = !_byName);
+    final sortButton = TextButton.icon(
+        onPressed: sort, icon: const Km1BIcon(Km1BIconName.sort, inherit: true), label: Text(_byName ? '名前順' : '開いた順'));
+    final count = all.where((d) => _folder == null || d.folder == _folder).length;
     final search = Semantics(
       label: '名前で探す',
       child: TextField(
@@ -270,7 +309,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
         bottom: false,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(pad, Km1Space.md, wide ? pad : Km1Space.sm, Km1Space.sm),
+            padding: EdgeInsets.fromLTRB(pad, Km1Space.md, wide ? pad : Km1Space.sm, side ? Km1Space.md : Km1Space.sm),
             child: Row(children: [
               if (finding) ...[
                 Expanded(child: search),
@@ -285,14 +324,17 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
               ] else ...[
                 Expanded(
                   child: Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-                    Semantics(header: true, child: Text('本棚', style: Km1Text.subtitle1.copyWith(color: c.ink))),
+                    Flexible(
+                      child: Semantics(
+                          header: true,
+                          child: Text(side ? _folder ?? 'すべて' : '本棚',
+                              maxLines: 1, overflow: TextOverflow.ellipsis, style: Km1Text.subtitle1.copyWith(color: c.ink))),
+                    ),
                     const SizedBox(width: Km1Space.sm),
-                    if (all.isNotEmpty)
-                      Flexible(
-                          child: Text('${all.length}\u00a0冊',
-                              overflow: TextOverflow.ellipsis, style: Km1Text.caption1.copyWith(color: c.inkSecondary))),
+                    if (wide && all.isNotEmpty) Text('$count\u00a0冊', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
                   ]),
                 ),
+                if (side && all.isNotEmpty) ...[sortButton, const SizedBox(width: Km1Space.sm)],
                 if (wide && all.isNotEmpty) ...[SizedBox(width: 240, child: search), const SizedBox(width: Km1Space.sm)],
                 if (!wide && all.isNotEmpty)
                   IconButton(
@@ -308,13 +350,21 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
                       onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true), label: const Text('写真から'))
                 else
                   IconButton(tooltip: '写真から作る', onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true)),
+                if (!side) IconButton(tooltip: '設定', onPressed: () => setState(() => _tab = 1), icon: const Km1BIcon(Km1BIconName.settings, inherit: true)),
                 const SizedBox(width: Km1Space.sm),
-                FilledButton(onPressed: _pick, child: const Text('PDF を開く')),
+                // とても狭い画面では、題名が消えないように短くする
+                Semantics(
+                  label: 'PDF を開く',
+                  button: true,
+                  excludeSemantics: true,
+                  onTap: _pick,
+                  child: FilledButton(onPressed: _pick, child: Text(MediaQuery.sizeOf(context).width < 360 ? '開く' : 'PDF を開く')),
+                ),
                 if (!wide) const SizedBox(width: Km1Space.sm),
               ],
             ]),
           ),
-          if (all.isNotEmpty)
+          if (!side && all.isNotEmpty)
             Padding(
               padding: EdgeInsets.only(left: pad - Km1Space.md, right: wide ? pad - Km1Space.md : 0),
               child: Row(children: [
@@ -328,17 +378,14 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
                   ),
                 ),
                 if (wide)
-                  TextButton.icon(
-                      onPressed: () => setState(() => _byName = !_byName),
-                      icon: const Km1BIcon(Km1BIconName.sort, inherit: true),
-                      label: Text(_byName ? '名前順' : '開いた順'))
+                  sortButton
                 else
                   Padding(
                     padding: const EdgeInsets.only(right: Km1Space.sm),
                     child: IconButton(
                         tooltip: _byName ? '名前順。開いた順に変える' : '開いた順。名前順に変える',
                         onPressed: () {
-                          setState(() => _byName = !_byName);
+                          sort();
                           toast(context, _byName ? '名前順に並べました' : '開いた順に並べました');
                         },
                         icon: const Km1BIcon(Km1BIconName.sort, inherit: true)),
@@ -383,6 +430,101 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
   }
 }
 
+/// 広い画面の左のメニュー。フォルダーを冊数つきで並べ、設定はいちばん下に置く
+class ShelfMenu extends StatelessWidget {
+  const ShelfMenu({
+    super.key,
+    required this.docs,
+    required this.folders,
+    required this.folder,
+    required this.onSettings,
+    required this.onFolder,
+    required this.openSettings,
+  });
+  final Iterable<Doc> docs;
+  final List<String> folders;
+
+  /// 選んでいるフォルダー。null は「すべて」
+  final String? folder;
+
+  /// 設定を開いているか
+  final bool onSettings;
+  final ValueChanged<String?> onFolder;
+  final VoidCallback openSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.km1;
+    Widget row(Km1BIconName icon, String label, {int? count, required bool on, required VoidCallback onTap}) => Semantics(
+          button: true,
+          selected: on,
+          label: count == null ? label : '$label、$count 冊',
+          excludeSemantics: true,
+          onTap: onTap,
+          child: Material(
+            color: on ? c.surfaceSunken : Colors.transparent,
+            borderRadius: BorderRadius.circular(Km1Radius.md),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: Container(
+                constraints: BoxConstraints(minHeight: math.max(36, context.km1Target)),
+                padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
+                child: Row(children: [
+                  Km1BIcon(icon, filled: on, color: on ? c.brandInk : c.inkSecondary),
+                  const SizedBox(width: Km1Space.md),
+                  Expanded(
+                    child: Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: (on ? Km1Text.body1Strong : Km1Text.body1).copyWith(color: c.ink)),
+                  ),
+                  if (count != null)
+                    Text('$count',
+                        style: Km1Text.caption1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()])),
+                ]),
+              ),
+            ),
+          ),
+        );
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: 'メニュー',
+      child: Container(
+        width: 224,
+        decoration: BoxDecoration(color: c.surface, border: Border(right: BorderSide(color: c.strokeSubtle))),
+        padding: const EdgeInsets.symmetric(horizontal: Km1Space.sm, vertical: Km1Space.lg),
+        child: SafeArea(
+          right: false,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
+              child: Text('ぱらぱらPDF', style: Km1Text.subtitle2.copyWith(color: c.ink)),
+            ),
+            const SizedBox(height: Km1Space.lg),
+            Expanded(
+              child: ListView(padding: EdgeInsets.zero, children: [
+                row(Km1BIconName.book, 'すべて', count: docs.length, on: !onSettings && folder == null, onTap: () => onFolder(null)),
+                if (folders.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(Km1Space.md, Km1Space.lg, Km1Space.md, Km1Space.xs),
+                    child: Text('フォルダー', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
+                  ),
+                  for (final f in folders)
+                    row(Km1BIconName.folder, f,
+                        count: docs.where((d) => d.folder == f).length, on: !onSettings && folder == f, onTap: () => onFolder(f)),
+                ],
+              ]),
+            ),
+            row(Km1BIconName.settings, '設定', on: onSettings, onTap: openSettings),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 /// フォルダーの見出し。塗らずに、文字の濃さと下の線だけで示す
 class _FolderTab extends StatelessWidget {
   const _FolderTab(this.label, {required this.selected, required this.onTap});
@@ -400,10 +542,13 @@ class _FolderTab extends StatelessWidget {
         child: Container(
           height: context.km1Target,
           padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: selected ? c.brandStroke : Colors.transparent, width: Km1Size.strokeThick))),
-          child: Text(label, style: (selected ? Km1Text.body1Strong : Km1Text.body1).copyWith(color: selected ? c.ink : c.inkSecondary)),
+          // 下線は文字の幅だけに引く
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: selected ? c.brandStroke : Colors.transparent, width: Km1Size.strokeThick))),
+            child: Text(label, style: (selected ? Km1Text.body1Strong : Km1Text.body1).copyWith(color: selected ? c.ink : c.inkSecondary)),
+          ),
         ),
       ),
     );
@@ -461,13 +606,16 @@ class ContinueReading extends ConsumerWidget {
         const SizedBox(height: Km1Space.xs),
         Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: (wide ? Km1Text.title : Km1Text.subtitle2).copyWith(color: c.ink)),
         const SizedBox(height: Km1Space.xs),
-        Text.rich(
-            TextSpan(children: [
+        DefaultTextStyle.merge(
+          style: Km1Text.body1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
+          child: Wrap(spacing: Km1Space.lg, children: [
+            Text.rich(TextSpan(children: [
               TextSpan(text: '${at + 1}', style: Km1Text.body1Strong.copyWith(color: c.ink)),
               TextSpan(text: ' / $n\u00a0ページ'),
-              if (d.noteCount > 0) TextSpan(text: '　付箋\u00a0${d.noteCount}\u00a0枚'),
-            ]),
-            style: Km1Text.body1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()])),
+            ])),
+            if (d.noteCount > 0) Text('付箋 ${d.noteCount}\u00a0枚'),
+          ]),
+        ),
         if (wide) ...[
           const SizedBox(height: Km1Space.lg),
           OutlinedButton(onPressed: onOpen, child: const Text('続きを読む')),
