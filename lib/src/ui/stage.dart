@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models.dart';
 import '../render.dart';
 import 'page_face.dart';
+import 'sheaf.dart';
 
 enum Tool { read, pen, marker, eraser, note }
 
@@ -404,9 +405,14 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
         child: DecoratedBox(
           position: DecorationPosition.foreground,
           decoration: BoxDecoration(border: Border.all(color: edge, width: 1 / _zoom)),
-          child: _face(p, r),
+          child: _bound(p, r),
         ),
       );
+
+  /// 見開きのときは、綴じ目に向かう影を重ねる
+  Widget _bound(int p, Rect r) => widget.two
+      ? CustomPaint(foregroundPainter: GutterPainter(hingeLeft: r.center.dx > _size.width / 2), child: _face(p, r))
+      : _face(p, r);
 
   /// 綴じ目を軸に回る 1 枚
   Widget _leaf(int p, Rect r, {required bool hingeLeft, required double angle, required Color edge}) => Positioned.fromRect(
@@ -424,7 +430,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
               // 立つほど暗くして、紙の向きが分かるようにする
               color: Km1Colors.light.ink.withValues(alpha: 0.22 * math.sin(angle)),
             ),
-            child: _face(p, r),
+            child: _bound(p, r),
           ),
         ),
       );
@@ -463,6 +469,23 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
       }
     }
     return out;
+  }
+
+  /// 左右に残る紙の厚み（ページの四角、厚み、左か）
+  List<(Rect, double, bool)> _sides() {
+    final n = widget.pages.length;
+    final r = _rects(_viewOf(widget.current)).values.toList()..sort((a, b) => a.left.compareTo(b.left));
+    if (r.isEmpty || n < 2) return const [];
+    // めくっている間も、少しずつ移っていく
+    final v = _views, now = _viewOf(widget.current);
+    final done = ((now + _dir * _turn.value) / math.max(1, v.length - 1)).clamp(0.0, 1.0);
+    final read = sheafDepth((done * (n - 1)).round(), max: 10), rest = sheafDepth(((1 - done) * (n - 1)).round(), max: 10);
+    final hasLeft = !widget.two || r.first.center.dx < _size.width / 2;
+    final hasRight = !widget.two || r.last.center.dx > _size.width / 2;
+    return [
+      if (hasLeft && (widget.two || widget.rtl)) (r.first, widget.rtl ? rest : read, true),
+      if (hasRight && (widget.two || !widget.rtl)) (r.last, widget.rtl ? read : rest, false),
+    ];
   }
 
   @override
@@ -504,7 +527,10 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
                     ..scaleByDouble(_zoom, _zoom, 1, 1),
                   child: AnimatedBuilder(
                     animation: _turn,
-                    builder: (context, _) => Stack(clipBehavior: Clip.none, children: _scene(c.stroke)),
+                    builder: (context, _) => CustomPaint(
+                      painter: _SidesPainter(_sides(), c.stroke),
+                      child: Stack(clipBehavior: Clip.none, children: _scene(c.stroke)),
+                    ),
                   ),
                 ),
               ),
@@ -514,4 +540,19 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
       );
     });
   }
+}
+
+class _SidesPainter extends CustomPainter {
+  const _SidesPainter(this.sides, this.edge);
+  final List<(Rect, double, bool)> sides;
+  final Color edge;
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final (r, d, left) in sides) {
+      paintOpenSide(canvas, r, d, left: left, edge: edge);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SidesPainter o) => o.sides != sides || o.edge != edge;
 }

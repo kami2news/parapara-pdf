@@ -570,7 +570,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
           ],
           IconButton(tooltip: 'そのほかの操作', onPressed: () => _more(narrow), icon: const Km1BIcon(Km1BIconName.more, inherit: true)),
           const SizedBox(width: Km1Space.xs),
-          OutlinedButton(onPressed: () => setState(() => _tool = _tool == Tool.note ? Tool.read : Tool.note), child: const Text('付箋')),
+          TextButton(onPressed: () => setState(() => _tool = _tool == Tool.note ? Tool.read : Tool.note), child: const Text('付箋')),
           const SizedBox(width: Km1Space.sm),
           FilledButton(
               onPressed: () => setState(() => _tool = _writing ? Tool.read : Tool.pen), child: Text(_writing ? '書き終える' : '書く')),
