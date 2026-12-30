@@ -12,6 +12,7 @@ import '../account.dart';
 import '../export.dart';
 import '../library.dart';
 import '../models.dart';
+import '../out_file.dart';
 
 /// 指で使う端末か（ブラウザで開いているときも含む）
 bool get isTouchOs => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
@@ -196,15 +197,20 @@ enum Out { share, print }
 /// 書き込みを入れた PDF を作って、渡すか印刷する
 Future<void> output(BuildContext context, WidgetRef ref, Doc d, Out way, {List<PageRef>? pages}) async {
   final list = pages ?? d.pages;
-  final bytes = await busy(context, '${list.length}\u00a0ページの PDF を作っています', () => exportPdf(ref.read(rendererProvider), list),
-      failed: 'PDF を作れませんでした。元の書類はそのまま残っています。');
-  if (bytes == null || !context.mounted) return;
   final name = '${safeName(d.title)}.pdf';
+  final r = ref.read(rendererProvider);
+  final made = await busy<Object>(context, '${list.length}\u00a0ページの PDF を作っています',
+      () async => OutFile.supported ? await exportPdfFile(r, list, name) : await exportPdf(r, list),
+      failed: 'PDF を作れませんでした。元の書類はそのまま残っています。');
+  if (made == null || !context.mounted) return;
   try {
     if (way == Out.print) {
+      final bytes = made is OutFile ? await made.bytes() : made as Uint8List;
       await Printing.layoutPdf(onLayout: (_) => bytes, name: name, dynamicLayout: false);
+    } else if (made is OutFile) {
+      await _saveFile(context, name, made);
     } else {
-      await saveOut(context, name, bytes, 'application/pdf');
+      await saveOut(context, name, made as Uint8List, 'application/pdf');
     }
   } catch (e) {
     debugPrint('出力: $e');
@@ -212,17 +218,30 @@ Future<void> output(BuildContext context, WidgetRef ref, Doc d, Out way, {List<P
   }
 }
 
+/// 作ったファイルを、読み込まずに渡す
+Future<void> _saveFile(BuildContext context, String name, OutFile f) async {
+  const mime = 'application/pdf';
+  if (isPhone) return _share(context, XFile(f.path, name: name, mimeType: mime), name);
+  if (!FilePicker.supportsSaveFileFromStream) {
+    final b = await f.bytes();
+    return context.mounted ? saveOut(context, name, b, mime) : null;
+  }
+  final uri = await FilePicker.saveFileFromStream(fileName: name, data: f.stream(), mimeType: mime);
+  if (context.mounted && uri != null) toast(context, '「$name」を保存しました');
+}
+
+Future<void> _share(BuildContext context, XFile f, String name) async {
+  final box = context.findRenderObject() as RenderBox?;
+  await SharePlus.instance.share(ShareParams(
+    files: [f],
+    fileNameOverrides: [name],
+    sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+  ));
+}
+
 /// スマホは共有の画面、PC と Web はファイルに保存
 Future<void> saveOut(BuildContext context, String name, Uint8List bytes, String mime) async {
-  if (isPhone) {
-    final box = context.findRenderObject() as RenderBox?;
-    await SharePlus.instance.share(ShareParams(
-      files: [XFile.fromData(bytes, name: name, mimeType: mime)],
-      fileNameOverrides: [name],
-      sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
-    ));
-    return;
-  }
+  if (isPhone) return _share(context, XFile.fromData(bytes, name: name, mimeType: mime), name);
   final uri = await FilePicker.saveFile(fileName: name, bytes: bytes, mimeType: mime);
   if (context.mounted && (uri != null || kIsWeb)) toast(context, '「$name」を保存しました');
 }

@@ -9,6 +9,7 @@ import 'package:parapara_pdf/src/library.dart';
 import 'package:parapara_pdf/src/server.dart';
 import 'package:parapara_pdf/src/models.dart';
 import 'package:parapara_pdf/src/ui/page_strip.dart';
+import 'package:parapara_pdf/src/ui/page_face.dart';
 import 'package:parapara_pdf/src/ui/reader.dart';
 import 'package:parapara_pdf/src/ui/settings.dart';
 import 'package:parapara_pdf/src/ui/shelf.dart';
@@ -247,6 +248,105 @@ void main() {
     expect(lib.state.tools.penColor, 1);
     expect(Tools.decode(lib.state.tools.encode()).penColor, 1);
     expect(Tools.decode('壊れた記録').penColor, 0);
+    await away(t);
+  });
+
+  /// 1 ページ目に線を 1 本引いた本を開き、消しゴムにする。線の画面での場所を返す
+  Future<(Library, Offset)> erasing(WidgetTester t) async {
+    final lib = await reader(t);
+    final d = lib.state.docs.values.firstWhere((d) => d.title == '長い本');
+    const line = Stroke(tool: InkTool.pen, color: 0xff000000, width: 2, points: [Offset(100, 200), Offset(400, 200)]);
+    lib.put(d.copyWith(pages: [d.pages[0].copyWith(ink: [line]), ...d.pages.skip(1)]));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('書く'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('消しゴム'));
+    await t.pump(const Duration(seconds: 1));
+    final box = t.getRect(find.byWidgetPredicate((w) => w is PageFace && w.sharp && w.page.id == 'n0'));
+    return (lib, box.topLeft + Offset(250, 200) * (box.width / 595));
+  }
+
+  int lines(Library lib) => lib.state.docs.values.firstWhere((d) => d.title == '長い本').pages[0].ink.length;
+
+  testWidgets('2 本の指で拡大し始めたら、消しゴムが触れた線は消えない', (t) async {
+    final (lib, at) = await erasing(t);
+    final a = await t.startGesture(at, pointer: 11);
+    await t.pump(const Duration(milliseconds: 50));
+    expect(lines(lib), 0);
+    final b = await t.startGesture(at + const Offset(60, 60), pointer: 12);
+    await t.pump(const Duration(milliseconds: 50));
+    expect(lines(lib), 1, reason: '拡大のつもりなので戻る');
+    await a.moveBy(const Offset(-20, 0));
+    await b.moveBy(const Offset(20, 0));
+    await a.up();
+    await b.up();
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 1);
+    // 1 本の指なら消え、元に戻せる
+    await t.tapAt(at);
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 0);
+    await t.tap(find.text('元に戻す'));
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 1);
+    await away(t);
+  });
+
+  testWidgets('消している途中で別の指が触れても、消した分は残り、元に戻せる', (t) async {
+    final (lib, at) = await erasing(t);
+    final a = await t.startGesture(at, pointer: 11);
+    final b = await t.createGesture(pointer: 12);
+    await b.down(at + const Offset(60, 60), timeStamp: const Duration(seconds: 2));
+    await t.pump(const Duration(milliseconds: 50));
+    expect(lines(lib), 0);
+    await a.up();
+    await b.up();
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('元に戻す'));
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 1);
+    await away(t);
+  });
+
+  testWidgets('消しゴムの太さで、離れた線に届くかが変わる', (t) async {
+    final (lib, at) = await erasing(t);
+    await t.tapAt(at + const Offset(0, 15));
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 1, reason: 'ふつうは届かない');
+    await t.tap(find.text('太い'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tapAt(at + const Offset(0, 15));
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(lib), 0);
+    await away(t);
+  });
+
+  testWidgets('ペンを登録すると、1 回で道具・色・太さが切り替わる', (t) async {
+    final lib = await reader(t);
+    await t.tap(find.text('書く'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byWidgetPredicate((w) => w is Swatch && w.name == '赤'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('このペンを登録'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('マーカー'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('このペンを登録'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PenChip), findsNWidgets(2));
+    await t.tap(find.byWidgetPredicate((w) => w is Swatch && w.name == '桃'));
+    await t.tap(find.text('消しゴム'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byWidgetPredicate((w) => w is PenChip && !w.pen.marker));
+    await t.pump(const Duration(seconds: 1));
+    expect(t.widgetList<Swatch>(find.byType(Swatch)).singleWhere((s) => s.selected).name, '赤');
+    final again = Tools.decode(lib.state.tools.encode());
+    expect(again.saved, lib.state.tools.saved);
+    await t.tap(find.text('登録を外す'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PenChip), findsOneWidget);
+    // 前の版の記録も読める
+    expect((Tools.decode('1,0,2,1,3').penColor, Tools.decode('1,0,2,1,3').eraserWidth, Tools.decode('1,0,2,1,3').saved.length), (1, 1, 0));
     await away(t);
   });
 }

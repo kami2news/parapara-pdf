@@ -16,28 +16,76 @@ enum Appearance { system, light, dark }
 
 /// 書く道具の選び。値は、画面に並べた色・太さの何番目か
 class Tools {
-  const Tools({this.penColor = 0, this.markerColor = 0, this.penWidth = 1, this.markerWidth = 1, this.noteColor = 0});
-  final int penColor, markerColor, penWidth, markerWidth, noteColor;
+  const Tools({
+    this.penColor = 0,
+    this.markerColor = 0,
+    this.penWidth = 1,
+    this.markerWidth = 1,
+    this.noteColor = 0,
+    this.eraserWidth = 1,
+    this.saved = const [],
+  });
+  final int penColor, markerColor, penWidth, markerWidth, noteColor, eraserWidth;
 
-  Tools copyWith({int? penColor, int? markerColor, int? penWidth, int? markerWidth, int? noteColor}) => Tools(
+  /// 登録したペン。登録した順に並ぶ
+  final List<SavedPen> saved;
+  static const maxSaved = 6;
+
+  Tools copyWith(
+          {int? penColor, int? markerColor, int? penWidth, int? markerWidth, int? noteColor, int? eraserWidth, List<SavedPen>? saved}) =>
+      Tools(
         penColor: penColor ?? this.penColor,
         markerColor: markerColor ?? this.markerColor,
         penWidth: penWidth ?? this.penWidth,
         markerWidth: markerWidth ?? this.markerWidth,
         noteColor: noteColor ?? this.noteColor,
+        eraserWidth: eraserWidth ?? this.eraserWidth,
+        saved: saved ?? this.saved,
       );
 
-  String encode() => [penColor, markerColor, penWidth, markerWidth, noteColor].join(',');
+  /// いま選んでいるペンかマーカー
+  SavedPen now(bool marker) =>
+      marker ? (marker: true, color: markerColor, width: markerWidth) : (marker: false, color: penColor, width: penWidth);
+
+  Tools use(SavedPen p) =>
+      p.marker ? copyWith(markerColor: p.color, markerWidth: p.width) : copyWith(penColor: p.color, penWidth: p.width);
+
+  /// 登録していなければ足し、していれば外す
+  Tools toggle(SavedPen p) => copyWith(
+      saved: saved.contains(p)
+          ? [for (final x in saved) if (x != p) x]
+          : saved.length >= maxSaved
+              ? saved
+              : [...saved, p]);
+
+  String encode() => [
+        penColor, markerColor, penWidth, markerWidth, noteColor, eraserWidth, //
+        for (final p in saved) (p.marker ? 9 : 0) + p.color * 3 + p.width,
+      ].join(',');
 
   /// 読めない記録は、初めの選びに戻す
   static Tools decode(String? s) {
     final v = [for (final x in (s ?? '').split(',')) int.tryParse(x)];
-    if (v.length != 5 || v.any((x) => x == null || x < 0)) return const Tools();
+    if (v.length < 5 || v.any((x) => x == null || x < 0)) return const Tools();
     // 色と太さは 3 つずつ、付箋の色は noteColors の数だけある
     if (v.take(4).any((x) => x! > 2)) return const Tools();
-    return Tools(penColor: v[0]!, markerColor: v[1]!, penWidth: v[2]!, markerWidth: v[3]!, noteColor: v[4]!);
+    return Tools(
+      penColor: v[0]!,
+      markerColor: v[1]!,
+      penWidth: v[2]!,
+      markerWidth: v[3]!,
+      noteColor: v[4]!,
+      // ここから後ろは、前の版の記録にはない
+      eraserWidth: v.length > 5 && v[5]! < 3 ? v[5]! : 1,
+      saved: [
+        for (final x in v.skip(6).nonNulls.where((x) => x < 18).toSet().take(maxSaved)) (marker: x >= 9, color: x % 9 ~/ 3, width: x % 3)
+      ],
+    );
   }
 }
+
+/// 登録したペン 1 本。色と太さは、並びの何番目か
+typedef SavedPen = ({bool marker, int color, int width});
 
 class LibraryState {
   const LibraryState({this.docs = const {}, this.penOnly = false, this.appearance = Appearance.system, this.tools = const Tools()});

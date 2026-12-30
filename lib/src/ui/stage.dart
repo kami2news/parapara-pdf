@@ -35,6 +35,8 @@ class Stage extends StatefulWidget {
     required this.onStroke,
     required this.onErase,
     required this.onEraseEnd,
+    required this.onTouchCancel,
+    this.eraser = 8,
     required this.onPlaceNote,
     required this.onOpenNote,
     required this.onMoveNote,
@@ -57,6 +59,12 @@ class Stage extends StatefulWidget {
   final void Function(int page, Stroke s) onStroke;
   final void Function(int page, Offset at, double radius) onErase;
   final VoidCallback onEraseEnd;
+
+  /// 2 本の指で拡大し始めた。最初の指が触れて変えた分を取り消す
+  final VoidCallback onTouchCancel;
+
+  /// 消しゴムの半径（画面の点）
+  final double eraser;
   final void Function(int page, Offset at) onPlaceNote;
   final void Function(int page, Note n) onOpenNote;
   final void Function(int page, Note n, Offset at) onMoveNote;
@@ -91,6 +99,8 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
   int? _livePage;
   int? _pen; // 書いている指・ペンの番号
   final _touch = <int>{};
+  Duration _penAt = Duration.zero;
+  final _rub = ValueNotifier<Offset?>(null); // 消しゴムの場所
   (int, Note, Offset)? _grab; // 動かしている付箋（ページ、付箋、つかんだ場所のずれ）
   Offset _down = Offset.zero;
   bool _moved = false;
@@ -117,6 +127,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     _ahead?.cancel();
     _turn.dispose();
     _live.dispose();
+    _rub.dispose();
     super.dispose();
   }
 
@@ -273,9 +284,18 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
   void _onDown(PointerDownEvent e) {
     if (e.kind == PointerDeviceKind.touch) _touch.add(e.pointer);
     if (_touch.length > 1) {
-      // 2 本目の指が来たら、書くのをやめて拡大に回す
-      _pen = null;
-      _live.value = null;
+      // 専用のペンで書いている間に触れた手のひらは、相手にしない
+      if (_pen != null && !_touch.contains(_pen)) return;
+      // 2 本目の指が来たら、書くのをやめて拡大に回す。
+      // ほぼ同時なら、初めから拡大のつもりなので、書いた分・消した分を取り消す。後から触れたのなら、そこまでを残す
+      if (_pen != null && e.timeStamp - _penAt > const Duration(milliseconds: 400)) {
+        _finish(true);
+      } else {
+        _pen = null;
+        _live.value = null;
+        _rub.value = null;
+        widget.onTouchCancel();
+      }
       _grab = null;
       return;
     }
@@ -285,6 +305,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     if (_drawing) {
       if (widget.penOnly && e.kind == PointerDeviceKind.touch) return;
       _pen = e.pointer;
+      _penAt = e.timeStamp;
       _draw(e, first: true);
       return;
     }
@@ -296,7 +317,8 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     final h = _hit(e.localPosition);
     final erase = widget.tool == Tool.eraser || (e.kind == PointerDeviceKind.invertedStylus);
     if (erase) {
-      if (h != null) widget.onErase(h.$1, h.$2, 8 / (h.$3 * _zoom));
+      _rub.value = e.localPosition;
+      if (h != null) widget.onErase(h.$1, h.$2, widget.eraser / (h.$3 * _zoom));
       return;
     }
     if (first) {
@@ -332,16 +354,19 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     }
   }
 
+  /// 書いている 1 画か、消しているひと続きを終える
+  void _finish(bool keep) {
+    _pen = null;
+    final s = _live.value;
+    _live.value = null;
+    if (s != null && keep) widget.onStroke(_livePage!, s);
+    if (_rub.value != null) widget.onEraseEnd();
+    _rub.value = null;
+  }
+
   void _onUp(PointerEvent e) {
     _touch.remove(e.pointer);
-    if (e.pointer == _pen) {
-      _pen = null;
-      final s = _live.value;
-      _live.value = null;
-      if (s != null && e is PointerUpEvent) widget.onStroke(_livePage!, s);
-      if (widget.tool == Tool.eraser) widget.onEraseEnd();
-      return;
-    }
+    if (e.pointer == _pen) return _finish(e is PointerUpEvent);
     final g = _grab;
     // 離した後のタップの判定より先に消さない
     if (g != null) Future.microtask(() => _grab = null);
@@ -578,7 +603,9 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
             onScaleUpdate: _onScaleUpdate,
             onScaleEnd: _onScaleEnd,
             child: ClipRect(
-              child: ColoredBox(
+              child: CustomPaint(
+                foregroundPainter: _RubPainter(_rub, widget.eraser, c.ink, c.surface),
+                child: ColoredBox(
                 color: c.surfaceMuted,
                 child: Transform(
                   transform: Matrix4.identity()
@@ -593,12 +620,33 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
                   ),
                 ),
               ),
+              ),
             ),
           ),
         ),
       );
     });
   }
+}
+
+/// 消しゴムの大きさを、触れている間だけ輪で見せる
+class _RubPainter extends CustomPainter {
+  _RubPainter(this.at, this.radius, this.ink, this.halo) : super(repaint: at);
+  final ValueNotifier<Offset?> at;
+  final double radius;
+  final Color ink, halo;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = at.value;
+    if (p == null) return;
+    // 白い紙でも濃い絵でも見えるよう、2 色の輪を重ねる
+    for (final (c, w) in [(halo, 3.0), (ink, 1.0)]) {
+      canvas.drawCircle(p, radius, Paint()..style = PaintingStyle.stroke..strokeWidth = w..color = c);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RubPainter o) => o.at != at || o.radius != radius || o.ink != ink || o.halo != halo;
 }
 
 class _SidesPainter extends CustomPainter {

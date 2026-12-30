@@ -195,6 +195,33 @@ void main() {
     expect(dir.listSync(), isEmpty);
   });
 
+  test('ファイルへの書き出しは、メモリでの書き出しと同じ中身になる', () async {
+    final lib = box.read(libraryProvider.notifier);
+    final r = box.read(rendererProvider);
+    for (final (name, pdf) in [('回転', await rotated()), ('見本', await samplePdf())]) {
+      final doc = await lib.importPdf(name, pdf);
+      final ink = [for (final p in doc.pages) p.copyWith(ink: [line], notes: [const Note(id: 'n', at: Offset(200, 50), color: 1, text: 'あ')])];
+      // そのままの本と、ページを並べ替えた本（作り方が違う）
+      for (final pages in [ink, ink.reversed.toList()]) {
+        final f = await exportPdfFile(r, pages, 'x.pdf');
+        final d = await PdfDocument.openFile(f.path);
+        final m = await PdfDocument.openData(await exportPdf(r, pages), sourceName: 'm');
+        expect(d.pages.length, pages.length);
+        for (var i = 0; i < pages.length; i++) {
+          final a = (await d.pages[i].render(fullWidth: 300, fullHeight: 400, backgroundColor: 0xffffffff))!;
+          final b = (await m.pages[i].render(fullWidth: 300, fullHeight: 400, backgroundColor: 0xffffffff))!;
+          expect(a.pixels, b.pixels);
+        }
+        // 線を引いた所が赤い
+        final p = d.pages[0];
+        final img = (await p.render(fullWidth: p.width, fullHeight: p.height, backgroundColor: 0xffffffff))!;
+        expect(img.pixels.sublist((30 * img.width + 80) * 4, (30 * img.width + 80) * 4 + 3), [0x38, 0x34, 0xd1]);
+        await d.dispose();
+        await m.dispose();
+      }
+    }
+  });
+
   test('見開きの組み合わせ', () {
     expect(viewsOf(4, two: true, coverAlone: true), [[null, 0], [1, 2], [3, null]]);
     expect(viewsOf(4, two: true, coverAlone: false), [[0, 1], [2, 3]]);

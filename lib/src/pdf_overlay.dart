@@ -4,13 +4,31 @@ import 'dart:ui' show Offset;
 
 import 'models.dart';
 
+/// 調べる PDF の中身。メモリの上の物と、ファイルの物がある
+abstract interface class PdfBytes {
+  int get length;
+  int operator [](int i);
+  Uint8List range(int a, int z);
+}
+
+class _MemoryBytes implements PdfBytes {
+  const _MemoryBytes(this._b);
+  final Uint8List _b;
+  @override
+  int get length => _b.length;
+  @override
+  int operator [](int i) => _b[i];
+  @override
+  Uint8List range(int a, int z) => Uint8List.sublistView(_b, a, z);
+}
+
 /// PDFium が書いた PDF の後ろに、手書きと付箋を足す（追記更新）。
 /// ページを画像にしないので、文字の選択・検索・拡大はもとのまま残る。
 ///
 /// 読むのは PDFium の出力だけなので、昔ながらの xref 表を前提にしている。
 class PdfOverlay {
   PdfOverlay(this._b);
-  final Uint8List _b;
+  final PdfBytes _b;
   final Map<int, int> _offsets = {};
   late int _size;
   late int _startXref;
@@ -18,8 +36,14 @@ class PdfOverlay {
 
   /// [rotation] は各ページの向き（0〜3、時計回りに 90 度ずつ）は PDF から読む。
   static Uint8List apply(Uint8List pdf, List<PageRef> pages, {required int Function(int noteColor) noteRgb}) {
-    if (pages.every((p) => p.ink.isEmpty && p.notes.isEmpty)) return pdf;
-    return PdfOverlay(pdf)._apply(pages, noteRgb);
+    final t = tail(_MemoryBytes(pdf), pages, noteRgb: noteRgb);
+    return t.isEmpty ? pdf : (BytesBuilder(copy: false)..add(pdf)..add(t)).takeBytes();
+  }
+
+  /// [pdf] の後ろに足す分だけを返す。足す物がなければ空
+  static Uint8List tail(PdfBytes pdf, List<PageRef> pages, {required int Function(int noteColor) noteRgb}) {
+    if (pages.every((p) => p.ink.isEmpty && p.notes.isEmpty)) return Uint8List(0);
+    return PdfOverlay(pdf)._tail(pages, noteRgb);
   }
 
   // ---- 読む ----
@@ -42,7 +66,7 @@ class PdfOverlay {
     return i;
   }
 
-  String _str(int a, int z) => latin1.decode(Uint8List.sublistView(_b, a, z));
+  String _str(int a, int z) => latin1.decode(_b.range(a, z));
 
   /// i から始まる値 1 つの終わり
   int _end(int i) {
@@ -131,7 +155,7 @@ class PdfOverlay {
   }
 
   static Map<String, String> _parse(String? raw) =>
-      raw == null ? {} : PdfOverlay(Uint8List.fromList(latin1.encode('$raw ')))._dict(0);
+      raw == null ? {} : PdfOverlay(_MemoryBytes(latin1.encode('$raw ')))._dict(0);
 
   void _load() {
     final tail = _str(_b.length > 2048 ? _b.length - 2048 : 0, _b.length);
@@ -195,15 +219,15 @@ class PdfOverlay {
   static List<double> _box(String raw) =>
       [for (final m in RegExp(r'-?\d*\.?\d+').allMatches(raw)) double.parse(m[0]!)];
 
-  Uint8List _apply(List<PageRef> pages, int Function(int) noteRgb) {
+  Uint8List _tail(List<PageRef> pages, int Function(int) noteRgb) {
     _load();
     final real = _pages();
     if (real.length != pages.length) throw FormatException('ページ数が合いません（${real.length} / ${pages.length}）');
-    final out = BytesBuilder(copy: false)..add(_b);
+    final out = BytesBuilder(copy: false);
     final added = <int, int>{};
     var next = _size;
     void obj(int n, String body, [List<int>? stream]) {
-      added[n] = out.length;
+      added[n] = _b.length + out.length;
       out.add(latin1.encode('\n$n 0 obj\n'));
       // 位置は「番号」の先頭
       added[n] = added[n]! + 1;
@@ -310,7 +334,7 @@ class PdfOverlay {
     }
 
     // 追記分の xref
-    final xref = out.length + 1;
+    final xref = _b.length + out.length + 1;
     final t = StringBuffer('\nxref\n');
     final keys = added.keys.toList()..sort();
     for (final k in keys) {

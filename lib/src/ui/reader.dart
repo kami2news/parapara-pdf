@@ -35,6 +35,7 @@ const _markerColors = [
 ];
 const _penWidths = [(1.0, '細い'), (2.0, 'ふつう'), (4.0, '太い')];
 const _markerWidths = [(8.0, '細い'), (14.0, 'ふつう'), (22.0, '太い')];
+const _eraserWidths = [(4.0, '細い'), (8.0, 'ふつう'), (20.0, '太い')];
 
 class _Hit {
   _Hit(this.page, this.start, this.end, this.before, this.match, this.after);
@@ -178,6 +179,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
       _undo.add(b);
       _redo.clear();
     });
+  }
+
+  /// 2 本の指で拡大し始めたとき、最初の指が触れて変えた分を元に戻す
+  void _cancel() {
+    final b = _before;
+    _before = null;
+    if (b != null && !identical(b, _doc.pages)) _set(b, remember: false);
   }
 
   void _erase(int i, Offset at, double r) {
@@ -574,6 +582,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                     onStroke: (i, s) => _setPage(i, _doc.pages[i].copyWith(ink: [..._doc.pages[i].ink, s])),
                     onErase: _erase,
                     onEraseEnd: _commit,
+                    onTouchCancel: _cancel,
+                    eraser: _eraserWidths[pens.eraserWidth].$1,
                     onPlaceNote: _placeNote,
                     onOpenNote: _openNote,
                     onMoveNote: _moveNote,
@@ -582,7 +592,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                 ),
               ),
               if (!full) Divider(height: 1, color: c.strokeSubtle),
-              if (_writing) _pens(c, pens),
+              if (_writing) _pens(c, pens, narrow),
               if (_tool == Tool.note)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Km1Space.lg, vertical: Km1Space.sm),
@@ -682,7 +692,20 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     );
   }
 
-  Widget _pens(Km1Colors c, Tools t) {
+  Widget _pens(Km1Colors c, Tools t, bool narrow) {
+    void undo() => _back(_undo, _redo);
+    void redo() => _back(_redo, _undo);
+    const undoIcon = Km1BIcon(Km1BIconName.undo, inherit: true), redoIcon = Km1BIcon(Km1BIconName.redo, inherit: true);
+    // 狭い画面では絵だけにして道具と同じ段に置き、紙の高さを残す
+    final back = Row(mainAxisSize: MainAxisSize.min, children: [
+      if (narrow) ...[
+        IconButton(tooltip: '元に戻す', onPressed: undo, icon: undoIcon),
+        IconButton(tooltip: 'やり直す', onPressed: redo, icon: redoIcon),
+      ] else ...[
+        TextButton.icon(onPressed: undo, icon: undoIcon, label: const Text('元に戻す')),
+        TextButton.icon(onPressed: redo, icon: redoIcon, label: const Text('やり直す')),
+      ],
+    ]);
     final marker = _tool == Tool.marker;
     final colors = marker ? _markerColors : _penColors;
     final widths = marker ? _markerWidths : _penWidths;
@@ -699,7 +722,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
             Km1SegmentOption(Tool.eraser, '消しゴム'),
           ],
         ),
-        if (_tool != Tool.eraser) ...[
+        if (narrow) back,
+        if (_tool == Tool.eraser)
+          Km1Segmented<int>(
+            label: '消しゴムの太さ',
+            value: t.eraserWidth,
+            onChanged: (i) => _lib.setTools(t.copyWith(eraserWidth: i)),
+            options: [for (final (i, w) in _eraserWidths.indexed) Km1SegmentOption(i, w.$2)],
+          )
+        else ...[
           Row(mainAxisSize: MainAxisSize.min, children: [
             for (final (i, (col, name)) in colors.indexed)
               Swatch(
@@ -716,14 +747,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
             options: [for (final (i, w) in widths.indexed) Km1SegmentOption(i, w.$2)],
           ),
         ],
-        Row(mainAxisSize: MainAxisSize.min, children: [
-          TextButton.icon(
-              onPressed: () => _back(_undo, _redo), icon: const Km1BIcon(Km1BIconName.undo, inherit: true), label: const Text('元に戻す')),
-          TextButton.icon(
-              onPressed: () => _back(_redo, _undo), icon: const Km1BIcon(Km1BIconName.redo, inherit: true), label: const Text('やり直す')),
-        ]),
+        if (t.saved.isNotEmpty || _tool != Tool.eraser) _savedPens(c, t),
+        if (!narrow) back,
       ]),
     );
+  }
+
+  /// 登録したペン。押すと、道具・色・太さがまとめて切り替わる
+  Widget _savedPens(Km1Colors c, Tools t) {
+    final now = _tool == Tool.eraser ? null : t.now(_tool == Tool.marker);
+    final has = t.saved.contains(now);
+    return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+      for (final p in t.saved)
+        PenChip(
+          pen: p,
+          selected: p == now,
+          onTap: () {
+            setState(() => _tool = p.marker ? Tool.marker : Tool.pen);
+            _lib.setTools(t.use(p));
+          },
+        ),
+      if (now != null)
+        has || t.saved.length < Tools.maxSaved
+            ? TextButton(onPressed: () => _lib.setTools(t.toggle(now)), child: Text(has ? '登録を外す' : 'このペンを登録'))
+            : Text('登録は ${Tools.maxSaved}\u00a0本まで', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
+    ]);
   }
 
   Widget _foot(Km1Colors c, Doc d, bool two, bool low) {
@@ -775,6 +823,56 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
           ),
         ]),
       );
+  }
+}
+
+/// 登録したペン 1 本。その色と太さの線で見せる
+class PenChip extends StatelessWidget {
+  const PenChip({super.key, required this.pen, required this.selected, required this.onTap});
+  final SavedPen pen;
+  final bool selected;
+  final VoidCallback onTap;
+
+  String get name {
+    final (colors, widths) = pen.marker ? (_markerColors, _markerWidths) : (_penColors, _penWidths);
+    return '${pen.marker ? 'マーカー' : 'ペン'}・${colors[pen.color].$2}・${widths[pen.width].$2}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.km1;
+    final color = (pen.marker ? _markerColors : _penColors)[pen.color].$1;
+    final h = (pen.marker ? _markerWidths : _penWidths)[pen.width].$1;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '登録したペン。$name',
+      child: Tooltip(
+        message: name,
+        excludeFromSemantics: true,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: context.km1Target,
+            child: Center(
+              child: Container(
+                width: 36,
+                height: 28,
+                decoration: BoxDecoration(
+                  // 書く先の紙の色で見せる
+                  color: Km1Colors.light.surface,
+                  borderRadius: BorderRadius.circular(Km1Radius.md),
+                  border: Border.all(color: selected ? c.brandStroke : c.strokeSubtle, width: selected ? 2 : 1),
+                ),
+                alignment: Alignment.center,
+                child: Container(width: 24, height: h, color: color),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
