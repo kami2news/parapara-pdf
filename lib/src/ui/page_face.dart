@@ -41,6 +41,13 @@ class PageFace extends StatefulWidget {
   final List<Rect> marks;
   final bool showNotes;
 
+  /// 幅 [width] の置き場に、くっきり出すための画像の幅
+  static int sharpWidth(BuildContext context, double width, [double scale = 1]) {
+    final px = width * scale * MediaQuery.devicePixelRatioOf(context);
+    // 少しの伸び縮みで描き直さないよう 256 刻みにする
+    return math.min(3072, (px / 256).ceil() * 256);
+  }
+
   @override
   State<PageFace> createState() => _PageFaceState();
 }
@@ -88,11 +95,7 @@ class _PageFaceState extends State<PageFace> {
     _at = w;
   }
 
-  int get _want {
-    final px = widget.width * widget.scale * MediaQuery.devicePixelRatioOf(context);
-    // 少しの伸び縮みで描き直さないよう 256 刻みにする
-    return math.min(3072, (px / 256).ceil() * 256);
-  }
+  int get _want => PageFace.sharpWidth(context, widget.width, widget.scale);
 
   void _load() {
     _wait?.cancel();

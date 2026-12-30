@@ -14,18 +14,47 @@ import 'render.dart';
 
 enum Appearance { system, light, dark }
 
+/// 書く道具の選び。値は、画面に並べた色・太さの何番目か
+class Tools {
+  const Tools({this.penColor = 0, this.markerColor = 0, this.penWidth = 1, this.markerWidth = 1, this.noteColor = 0});
+  final int penColor, markerColor, penWidth, markerWidth, noteColor;
+
+  Tools copyWith({int? penColor, int? markerColor, int? penWidth, int? markerWidth, int? noteColor}) => Tools(
+        penColor: penColor ?? this.penColor,
+        markerColor: markerColor ?? this.markerColor,
+        penWidth: penWidth ?? this.penWidth,
+        markerWidth: markerWidth ?? this.markerWidth,
+        noteColor: noteColor ?? this.noteColor,
+      );
+
+  String encode() => [penColor, markerColor, penWidth, markerWidth, noteColor].join(',');
+
+  /// 読めない記録は、初めの選びに戻す
+  static Tools decode(String? s) {
+    final v = [for (final x in (s ?? '').split(',')) int.tryParse(x)];
+    if (v.length != 5 || v.any((x) => x == null || x < 0)) return const Tools();
+    // 色と太さは 3 つずつ、付箋の色は noteColors の数だけある
+    if (v.take(4).any((x) => x! > 2)) return const Tools();
+    return Tools(penColor: v[0]!, markerColor: v[1]!, penWidth: v[2]!, markerWidth: v[3]!, noteColor: v[4]!);
+  }
+}
+
 class LibraryState {
-  const LibraryState({this.docs = const {}, this.penOnly = false, this.appearance = Appearance.system});
+  const LibraryState({this.docs = const {}, this.penOnly = false, this.appearance = Appearance.system, this.tools = const Tools()});
   final Map<String, Doc> docs;
 
   /// 書くのはペンだけにして、指はめくるのに使う
   final bool penOnly;
   final Appearance appearance;
 
-  LibraryState copyWith({Map<String, Doc>? docs, bool? penOnly, Appearance? appearance}) => LibraryState(
+  /// 最後に使ったペン・マーカー・付箋の色と太さ。どの書類でも続きから使う
+  final Tools tools;
+
+  LibraryState copyWith({Map<String, Doc>? docs, bool? penOnly, Appearance? appearance, Tools? tools}) => LibraryState(
         docs: docs ?? this.docs,
         penOnly: penOnly ?? this.penOnly,
         appearance: appearance ?? this.appearance,
+        tools: tools ?? this.tools,
       );
 
   List<String> get folders => ({for (final d in docs.values) d.folder}..remove('')).toList()..sort();
@@ -137,6 +166,7 @@ class Library extends Notifier<LibraryState> {
       docs: docs,
       penOnly: set['penOnly'] == '1',
       appearance: Appearance.values.asNameMap()[set['appearance']] ?? Appearance.system,
+      tools: Tools.decode(set['tools']),
     );
   }
 
@@ -230,6 +260,11 @@ class Library extends Notifier<LibraryState> {
   void setPenOnly(bool v) {
     state = state.copyWith(penOnly: v);
     unawaited(_s.saveSetting('penOnly', v ? '1' : '0'));
+  }
+
+  void setTools(Tools t) {
+    state = state.copyWith(tools: t);
+    unawaited(_s.saveSetting('tools', t.encode()));
   }
 
   void setAppearance(Appearance a) {

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:km1/km1.dart';
@@ -176,4 +177,76 @@ void main() {
       await t.pump(const Duration(seconds: 5));
     });
   }
+
+  Future<Library> reader(WidgetTester t) async {
+    await shelf(t, const Size(1280, 800));
+    final lib = ProviderScope.containerOf(t.element(find.byType(ShelfScreen))).read(libraryProvider.notifier);
+    lib.addDoc('長い本', [for (var i = 0; i < 40; i++) PageRef(id: 'n$i', src: 'x', index: i, width: 595, height: 842)]);
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.descendant(of: find.byType(LastOpened), matching: find.text('長い本')));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(ReaderScreen), findsOneWidget);
+    return lib;
+  }
+
+  Future<void> away(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 10));
+  }
+
+  testWidgets('続けて押した分だけ、めくれる', (t) async {
+    await reader(t);
+    for (var k = 0; k < 5; k++) {
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump(const Duration(milliseconds: 60));
+    }
+    for (var k = 0; k < 60; k++) {
+      await t.pump(const Duration(milliseconds: 30));
+    }
+    // 見開き。表紙は 1 枚なので、5 回めくると 10 ページ目が左に来る
+    expect(find.text('10 / 40'), findsOneWidget);
+    await away(t);
+  });
+
+  testWidgets('真ん中を押すとページだけになり、もう一度押すか Esc で戻る', (t) async {
+    await reader(t);
+    expect(find.byType(PageStrip), findsOneWidget);
+    await t.tapAt(const Offset(640, 350));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PageStrip), findsNothing);
+    expect(find.text('書く'), findsNothing);
+    await t.tapAt(const Offset(640, 350));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PageStrip), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PageStrip), findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(PageStrip), findsOneWidget);
+    expect(find.byType(ReaderScreen), findsOneWidget);
+    await away(t);
+  });
+
+  testWidgets('ペンの色は、別の書類を開いても、起動し直しても残る', (t) async {
+    final lib = await reader(t);
+    await t.tap(find.text('書く'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byWidgetPredicate((w) => w is Swatch && w.name == '赤'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byTooltip('本棚に戻る'));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('岩石').last);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('書く'));
+    await t.pump(const Duration(seconds: 1));
+    expect(t.widgetList<Swatch>(find.byType(Swatch)).singleWhere((s) => s.selected).name, '赤');
+    expect(lib.state.tools.penColor, 1);
+    expect(Tools.decode(lib.state.tools.encode()).penColor, 1);
+    expect(Tools.decode('壊れた記録').penColor, 0);
+    await away(t);
+  });
 }

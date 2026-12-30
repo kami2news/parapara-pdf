@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -29,6 +30,8 @@ class Stage extends StatefulWidget {
     required this.scrubbing,
     required this.marks,
     required this.onPage,
+    required this.onCenter,
+    this.bleed = false,
     required this.onStroke,
     required this.onErase,
     required this.onEraseEnd,
@@ -45,6 +48,12 @@ class Stage extends StatefulWidget {
   final double width;
   final Map<int, List<Rect>> marks;
   final ValueChanged<int> onPage;
+
+  /// ページの真ん中を押した
+  final VoidCallback onCenter;
+
+  /// まわりの余白をなくして、画面いっぱいに出す
+  final bool bleed;
   final void Function(int page, Stroke s) onStroke;
   final void Function(int page, Offset at, double radius) onErase;
   final VoidCallback onEraseEnd;
@@ -65,6 +74,12 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
   /// めくっている向き（1 = 次へ、-1 = 前へ、0 = 止まっている）
   int _dir = 0;
   bool _dragging = false;
+
+  /// めくっている間に頼まれた、残りの枚数（向きつき）
+  int _queue = 0;
+  bool get waiting => _queue != 0;
+  int? _landed;
+  Timer? _ahead;
 
   double _zoom = 1;
   Offset _pan = Offset.zero;
@@ -92,11 +107,14 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
       _turn.stop();
       _dir = 0;
       _dragging = false;
+      if (widget.current != _landed) _queue = 0;
     }
+    if (oldWidget.current != widget.current || oldWidget.two != widget.two || oldWidget.scrubbing != widget.scrubbing || oldWidget.bleed != widget.bleed) _prepare();
   }
 
   @override
   void dispose() {
+    _ahead?.cancel();
     _turn.dispose();
     _live.dispose();
     super.dispose();
@@ -107,27 +125,36 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
   void next() => _flip(1);
   void prev() => _flip(-1);
 
-  void _flip(int dir) {
+  void _flip(int dir, {bool quick = false}) {
     final v = _views, now = _viewOf(widget.current);
     if (_dir != 0) {
-      // めくっている途中に次を求められたら、いまの 1 枚を終わらせてから進む
-      final d = _dir;
-      _turn.stop();
-      _dir = 0;
-      _land(now + d);
+      if (_dragging) return;
+      // めくっている途中に次を求められたら、急いで終わらせ、頼まれた枚数だけ続ける
+      _queue = (_queue + dir).clamp(-8, 8);
+      if (_turn.isAnimating && _goal == 1) _run(1, Km1Motion.faster);
       return;
     }
-    if (now + dir < 0 || now + dir >= v.length) return;
+    if (now + dir < 0 || now + dir >= v.length) {
+      _queue = 0;
+      return;
+    }
     if (context.km1ReduceMotion) return _land(now + dir);
     setState(() => _dir = dir);
-    // KM1 の 400ms まで。紙が回る動きなので、いちばん長い段を使う
-    _turn.animateTo(1, duration: Km1Motion.slow, curve: Km1Motion.easyEase);
+    // 続けて送るときは速く。1 枚だけのときは、紙とわかる長さにする
+    _run(1, quick ? Km1Motion.faster : Km1Motion.slow * 0.7, quick ? Curves.linear : Km1Motion.easyEase);
+  }
+
+  double _goal = 1;
+  void _run(double to, Duration d, [Curve curve = Curves.linear]) {
+    _goal = to;
+    _turn.animateTo(to, duration: d, curve: curve);
   }
 
   void _land(int view) {
     final v = _views;
     if (view < 0 || view >= v.length) return;
-    widget.onPage(v[view].firstWhere((p) => p != null)!);
+    _landed = v[view].firstWhere((p) => p != null)!;
+    widget.onPage(_landed!);
   }
 
   void _settle() {
@@ -140,6 +167,28 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     } else {
       setState(() {});
     }
+    if (_queue == 0) return;
+    final q = _queue.sign;
+    _queue -= q;
+    WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _flip(q, quick: true) : null);
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// 前後のページを先に描いておき、めくった瞬間からくっきり見せる
+  void _prepare() {
+    _ahead?.cancel();
+    if (widget.scrubbing) return;
+    _ahead = Timer(Km1Motion.normal, () async {
+      final now = _viewOf(widget.current), at = widget.current;
+      for (final v in [now + 1, now - 1]) {
+        for (final e in _rects(v).entries) {
+          if (!mounted || widget.current != at) return;
+          try {
+            (await widget.renderer.image(widget.pages[e.key], PageFace.sharpWidth(context, e.value.width)))?.dispose();
+          } catch (_) {/* 開けないページは PageFace が知らせる */}
+        }
+      }
+    });
   }
 
   // ---- 拡大 ----
@@ -172,7 +221,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     final views = _views;
     if (v < 0 || v >= views.length) return const {};
     final out = <int, Rect>{};
-    const m = Km1Space.md;
+    final m = widget.bleed ? 0.0 : Km1Space.md;
     final area = Rect.fromLTWH(m, m, math.max(1, _size.width - m * 2), math.max(1, _size.height - m * 2));
     for (final (slot, p) in views[v].indexed) {
       if (p == null) continue;
@@ -311,8 +360,9 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
       }
       return;
     }
-    if (_zoom > 1.01) return;
     final x = d.localPosition.dx / _size.width;
+    if (widget.tool == Tool.read && x >= 0.25 && x <= 0.75) return widget.onCenter();
+    if (_zoom > 1.01) return;
     if (x < 0.25) widget.rtl ? next() : prev();
     if (x > 0.75) widget.rtl ? prev() : next();
   }
@@ -339,7 +389,13 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     if (widget.tool == Tool.note) return;
     final dx = d.localFocalPoint.dx - _focal0.dx;
     if (!_dragging) {
-      if (dx.abs() < kTouchSlop / 2 || _dir != 0) return;
+      if (_dir != 0) {
+        // 前の 1 枚がまだ動いていても、次の払いを無駄にしない
+        if (_turn.isAnimating && _goal == 1) _run(1, Km1Motion.faster * 0.5);
+        _focal0 = d.localFocalPoint;
+        return;
+      }
+      if (dx.abs() < kTouchSlop / 2) return;
       final dir = (dx < 0) != widget.rtl ? 1 : -1;
       final to = _viewOf(widget.current) + dir;
       if (to < 0 || to >= _views.length) return;
@@ -356,7 +412,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
     final v = d.velocity.pixelsPerSecond.dx * (widget.rtl ? 1 : -1) * _dir;
     final go = v > 300 || (v > -300 && _turn.value > 0.35);
     if (_turn.value == 0) return _settle();
-    _turn.animateTo(go ? 1 : 0, duration: context.km1ReduceMotion ? Duration.zero : Km1Motion.normal, curve: Km1Motion.decelerate);
+    _run(go ? 1 : 0, context.km1ReduceMotion ? Duration.zero : Km1Motion.normal, Km1Motion.decelerate);
   }
 
   void _onSignal(PointerSignalEvent e) {
@@ -495,6 +551,7 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
       if (_size != box.biggest) {
         _size = box.biggest;
         _clamp();
+        _prepare();
       }
       return MouseRegion(
         cursor: switch (widget.tool) {

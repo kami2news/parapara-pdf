@@ -587,7 +587,20 @@ class _DocCoverState extends ConsumerState<DocCover> {
         ),
       ),
       const SizedBox(height: Km1Space.sm),
-      Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Km1Text.body1Strong.copyWith(color: c.ink)),
+      // 題名を押しても開く。読み上げでは、表紙のボタンが同じ役目をする
+      MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onOpen,
+          onLongPress: widget.onMenu,
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          child: SizedBox(
+            width: double.infinity,
+            child: Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Km1Text.body1Strong.copyWith(color: c.ink)),
+          ),
+        ),
+      ),
       Row(children: [
         if (d.pinned) ...[
           Km1BIcon(Km1BIconName.pin, size: Km1Size.iconSm, color: c.inkSecondary, semanticLabel: 'ピン留め'),

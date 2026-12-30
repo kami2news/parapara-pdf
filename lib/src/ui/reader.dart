@@ -55,7 +55,12 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
   late int _page;
   Tool _tool = Tool.read;
   bool _scrub = false;
-  int _penColor = 0, _markerColor = 0, _penWidth = 1, _markerWidth = 1, _noteColor = 0;
+  /// 上下の帯を消して、ページだけにしているか
+  bool _full = false;
+
+  /// 戻り方は、起動してから最初の 1 回だけ知らせる
+  static bool _told = false;
+  Tools get _tools => ref.read(libraryProvider).tools;
 
   // 元に戻す用。ページの並びは書き換えずに作り直すので、前の並びを覚えておくだけでよい
   final _undo = <List<PageRef>>[], _redo = <List<PageRef>>[];
@@ -87,6 +92,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
   @override
   void dispose() {
     _closed = true;
+    if (_full) unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     if (_lib.openId == widget.id) _lib.openId = null;
     WidgetsBinding.instance.removeObserver(this);
     _focus.dispose();
@@ -112,6 +118,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
       } catch (_) {/* 開けないページは PageFace が知らせる */}
       if (k > 600) return;
     }
+  }
+
+  /// ページだけの画面に切り替える。もう一度押すと戻る
+  void _toggleFull() {
+    if (_tool != Tool.read || _searching) return;
+    setState(() => _full = !_full);
+    unawaited(SystemChrome.setEnabledSystemUIMode(_full ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge));
+    if (_full && !_told) toast(context, isTouchOs ? '真ん中を押すと、元の画面に戻ります' : '真ん中を押すか Esc で、元の画面に戻ります');
+    _told = true;
+    _focus.requestFocus();
   }
 
   void _go(int p) {
@@ -171,7 +187,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
 
   void _placeNote(int i, Offset at) {
     final p = _doc.pages[i];
-    final n = Note(id: newId(), at: at, color: _noteColor);
+    final n = Note(id: newId(), at: at, color: _tools.noteColor);
     _setPage(i, p.copyWith(notes: [...p.notes, n]));
     setState(() => _tool = Tool.read);
     unawaited(_openNote(i, n));
@@ -191,7 +207,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     if (deleted) {
       _setPage(k, p.copyWith(notes: [for (final m in p.notes) if (m.id != n.id) m]));
     } else if (r.text != n.text || r.color != n.color) {
-      _noteColor = r.color;
+      _lib.setTools(_tools.copyWith(noteColor: r.color));
       _setPage(k, p.copyWith(notes: [for (final m in p.notes) m.id == n.id ? m.copyWith(text: r.text, color: r.color) : m]));
     }
     _focus.requestFocus();
@@ -372,6 +388,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
       if (narrow) const Choice('search', '文字を探す', Km1BIconName.search),
       if (narrow) const Choice('insert', 'ページを挟む', Km1BIconName.add, description: '白紙・罫線・方眼・写真・別の PDF'),
       if (narrow) const Choice('present', '映す', Km1BIconName.devices, description: '画面いっぱいに出して、赤い点で指します'),
+      const Choice('full', '全画面で読む', Km1BIconName.expand, description: 'ページの真ん中を押しても切り替わります'),
       const Choice('layout', 'ページの見せ方', Km1BIconName.book, description: '見開き・めくる向き'),
       const Choice('share', 'PDF に書き出す', Km1BIconName.share, description: '書き込みと付箋を入れます'),
       const Choice('one', 'このページだけ書き出す', Km1BIconName.document),
@@ -386,6 +403,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
         await _insert();
       case 'present':
         await _present();
+      case 'full':
+        _toggleFull();
       case 'layout':
         await _layout();
       case 'share':
@@ -405,6 +424,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
               ('元に戻す・やり直す', 'Ctrl+Z ・ Ctrl+Y'),
               ('文字を探す', 'Ctrl+F'),
               ('拡大・縮小', '+ ・ − ・ 0 で元の大きさ'),
+              ('ページだけの全画面', 'F ・ 戻るときは Esc'),
               ('書く・付箋・映す', 'P ・ N ・ F5'),
             ])
               Km1ListItem(title: a, description: b),
@@ -428,6 +448,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     }
     final s = _stage.currentState;
     final rtl = _doc.rtl;
+    // 押しっぱなしの分はためない。離したら、すぐ止まる
+    if (e is KeyRepeatEvent && (s?.waiting ?? false)) return KeyEventResult.handled;
     if (kb.isControlPressed || kb.isMetaPressed) {
       if (k == LogicalKeyboardKey.keyZ) {
         kb.isShiftPressed ? _back(_redo, _undo) : _back(_undo, _redo);
@@ -460,6 +482,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
       s?.zoomReset();
     } else if (k == LogicalKeyboardKey.keyP) {
       setState(() => _tool = _writing ? Tool.read : Tool.pen);
+    } else if (k == LogicalKeyboardKey.keyF) {
+      _toggleFull();
     } else if (k == LogicalKeyboardKey.keyN) {
       setState(() => _tool = Tool.note);
     } else if (k == LogicalKeyboardKey.f5) {
@@ -467,6 +491,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     } else if (k == LogicalKeyboardKey.escape) {
       if (_tool != Tool.read) {
         setState(() => _tool = Tool.read);
+      } else if (_full) {
+        _toggleFull();
       } else {
         Navigator.maybePop(context);
       }
@@ -485,6 +511,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     final c = context.km1;
     final d = ref.watch(libraryProvider.select((s) => s.docs[widget.id]));
     final penOnly = ref.watch(libraryProvider.select((s) => s.penOnly));
+    final pens = ref.watch(libraryProvider.select((s) => s.tools));
     if (d == null) return const SizedBox.shrink();
     final size = MediaQuery.sizeOf(context);
     final narrow = size.width < Km1Breakpoint.lg;
@@ -494,6 +521,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
       Spread.double => true,
     };
     final marker = _tool == Tool.marker;
+    final full = _full && _tool == Tool.read && !_searching;
     return PopScope(
       onPopInvokedWithResult: (_, _) => unawaited(_lib.flush()),
       child: Scaffold(
@@ -504,10 +532,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
           onKeyEvent: _key,
           child: SafeArea(
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              _searching ? _searchBar(c, narrow) : _head(c, d, narrow),
-              Divider(height: 1, color: c.strokeSubtle),
+              if (!full) ...[_searching ? _searchBar(c, narrow) : _head(c, d, narrow), Divider(height: 1, color: c.strokeSubtle)],
               Expanded(
-                child: Listener(
+                child: Semantics(
+                  // 読み上げでも、ページだけの画面から戻れるようにする
+                  container: full,
+                  button: full ? true : null,
+                  label: full ? '元の画面に戻る' : null,
+                  onTap: full ? _toggleFull : null,
+                  child: Listener(
                   onPointerDown: (_) => _focus.requestFocus(),
                   // 付箋を動かし終えたら、そこまでを 1 つの操作にする
                   onPointerUp: (_) => WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _commit() : null),
@@ -520,12 +553,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                     rtl: d.rtl,
                     renderer: _r,
                     tool: _tool,
-                    color: (marker ? _markerColors[_markerColor] : _penColors[_penColor]).$1.toARGB32(),
-                    width: (marker ? _markerWidths[_markerWidth] : _penWidths[_penWidth]).$1,
+                    color: (marker ? _markerColors[pens.markerColor] : _penColors[pens.penColor]).$1.toARGB32(),
+                    width: (marker ? _markerWidths[pens.markerWidth] : _penWidths[pens.penWidth]).$1,
                     penOnly: penOnly,
                     scrubbing: _scrub,
                     marks: _marks,
                     onPage: _go,
+                    onCenter: _toggleFull,
+                    bleed: full,
                     onStroke: (i, s) => _setPage(i, _doc.pages[i].copyWith(ink: [..._doc.pages[i].ink, s])),
                     onErase: _erase,
                     onEraseEnd: _commit,
@@ -534,9 +569,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                     onMoveNote: _moveNote,
                   ),
                 ),
+                ),
               ),
-              Divider(height: 1, color: c.strokeSubtle),
-              if (_writing) _tools(c),
+              if (!full) Divider(height: 1, color: c.strokeSubtle),
+              if (_writing) _pens(c, pens),
               if (_tool == Tool.note)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Km1Space.lg, vertical: Km1Space.sm),
@@ -545,7 +581,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                     OutlinedButton(onPressed: () => setState(() => _tool = Tool.read), child: const Text('キャンセル')),
                   ]),
                 ),
-              _foot(c, d, two, size.height < 480),
+              if (!full) _foot(c, d, two, size.height < 480),
             ]),
           ),
         ),
@@ -636,7 +672,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     );
   }
 
-  Widget _tools(Km1Colors c) {
+  Widget _pens(Km1Colors c, Tools t) {
     final marker = _tool == Tool.marker;
     final colors = marker ? _markerColors : _penColors;
     final widths = marker ? _markerWidths : _penWidths;
@@ -659,14 +695,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
               Swatch(
                 color: col,
                 name: name,
-                selected: i == (marker ? _markerColor : _penColor),
-                onTap: () => setState(() => marker ? _markerColor = i : _penColor = i),
+                selected: i == (marker ? t.markerColor : t.penColor),
+                onTap: () => _lib.setTools(marker ? t.copyWith(markerColor: i) : t.copyWith(penColor: i)),
               ),
           ]),
           Km1Segmented<int>(
             label: '線の太さ',
-            value: marker ? _markerWidth : _penWidth,
-            onChanged: (i) => setState(() => marker ? _markerWidth = i : _penWidth = i),
+            value: marker ? t.markerWidth : t.penWidth,
+            onChanged: (i) => _lib.setTools(marker ? t.copyWith(markerWidth: i) : t.copyWith(penWidth: i)),
             options: [for (final (i, w) in widths.indexed) Km1SegmentOption(i, w.$2)],
           ),
         ],
@@ -684,7 +720,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     final at = _page.clamp(0, d.pages.length - 1);
     final shown = {for (final v in viewsOf(d.pages.length, two: two, coverAlone: d.coverAlone)) if (v.contains(at)) ...v.nonNulls};
     return Padding(
-        padding: const EdgeInsets.only(right: Km1Space.sm),
+        // 指の端末では、画面の下の端から払う操作とぶつからないように離す
+        padding: EdgeInsets.only(right: Km1Space.sm, bottom: isTouchOs ? Km1Space.md : 0),
         child: Row(children: [
           Expanded(
             child: PageStrip(
@@ -706,14 +743,26 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
               },
             ),
           ),
-          const SizedBox(width: Km1Space.sm),
-          SizedBox(
-            width: 72,
-            child: Text('${_page + 1} / ${d.pages.length}',
-                textAlign: TextAlign.end,
-                style: Km1Text.body1.copyWith(color: c.ink, fontFeatures: const [FontFeature.tabularFigures()])),
+          const SizedBox(width: Km1Space.xs),
+          // 全部のページを一度に見るのが、遠くのページへいちばん速い。言葉を付けて気づけるようにする
+          Semantics(
+            button: true,
+            label: 'ページの一覧。いま ${_page + 1} / ${d.pages.length}',
+            excludeSemantics: true,
+            onTap: _overview,
+            child: TextButton(
+              onPressed: _overview,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Km1BIcon(Km1BIconName.grid, size: Km1Size.iconSm, inherit: true),
+                  const SizedBox(width: Km1Space.xs),
+                  Text('一覧', style: Km1Text.body1Strong.copyWith(color: c.ink)),
+                ]),
+                Text('${_page + 1} / ${d.pages.length}',
+                    style: Km1Text.caption1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()])),
+              ]),
+            ),
           ),
-          IconButton(tooltip: 'ページの一覧', onPressed: _overview, icon: const Km1BIcon(Km1BIconName.grid, inherit: true)),
         ]),
       );
   }
