@@ -87,10 +87,10 @@ class SettingsPage extends ConsumerWidget {
       ]),
       Km1SettingGroup(title: 'このアプリについて', children: [
         Km1SettingRow(
-          title: 'ぱらぱらPDF 1.0.0',
+          title: 'ぱらぱらPDF 1.1.0',
           description: '個人が作ったアプリです。セイコーエプソン株式会社・エプソン販売株式会社とは関係ありません。ログインして同期を使うときだけ、書類をぱらぱらPDF のサーバーに送ります。',
           control: OutlinedButton(
-              onPressed: () => showLicensePage(context: context, applicationName: 'ぱらぱらPDF', applicationVersion: '1.0.0'),
+              onPressed: () => showLicensePage(context: context, applicationName: 'ぱらぱらPDF', applicationVersion: '1.1.0'),
               child: const Text('ライセンスを見る')),
         ),
       ]),
