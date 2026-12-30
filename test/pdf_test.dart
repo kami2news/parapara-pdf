@@ -72,7 +72,7 @@ void main() {
     File('/tmp/out_mix.pdf').writeAsBytesSync(out);
     final d = await PdfDocument.openData(out, sourceName: 'mix');
     expect(d.pages.length, 4);
-    expect((await d.pages[2].loadText())!.fullText, contains('小口'));
+    expect((await d.pages[2].loadText())!.fullText, contains('並びをなぞる'));
   });
 
   test('控えを作って、空の本棚に戻せる', () async {

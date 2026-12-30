@@ -2,9 +2,9 @@
 //   主役        = 開いているページ
 //   主役の見せ方 = 画面の大半を占めるページの台（Stage）。帯も計器も置かない
 //   次の一歩    = 書く（書いている間は「書き終える」）
-//   画面の型    = KM1 に読む画面の型がないので、上に題名の行・中に台・下に小口の帯
-//   まとまり    = 題名の行・ページ・道具の列（書くときだけ）・小口
-//   使う部品    = Km1Segmented・IconButton・FilledButton・showKm1BottomSheet。小口（Koguchi）とページの台は自作
+//   画面の型    = KM1 に読む画面の型がないので、上に題名の行・中に台・下に前後のページの並び
+//   まとまり    = 題名の行・ページ・道具の列（書くときだけ）・前後のページ
+//   使う部品    = Km1Segmented・IconButton・FilledButton・showKm1BottomSheet。前後のページの並び（PageStrip）とページの台は自作
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -18,8 +18,8 @@ import '../memo_pdf.dart';
 import '../models.dart';
 import '../render.dart';
 import 'common.dart';
-import 'koguchi.dart';
 import 'overview.dart';
+import 'page_strip.dart';
 import 'present.dart';
 import 'stage.dart';
 
@@ -545,7 +545,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
                     OutlinedButton(onPressed: () => setState(() => _tool = Tool.read), child: const Text('キャンセル')),
                   ]),
                 ),
-              _foot(c, d),
+              _foot(c, d, two, size.height < 480),
             ]),
           ),
         ),
@@ -680,14 +680,21 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     );
   }
 
-  Widget _foot(Km1Colors c, Doc d) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Km1Space.sm),
+  Widget _foot(Km1Colors c, Doc d, bool two, bool low) {
+    final at = _page.clamp(0, d.pages.length - 1);
+    final shown = {for (final v in viewsOf(d.pages.length, two: two, coverAlone: d.coverAlone)) if (v.contains(at)) ...v.nonNulls};
+    return Padding(
+        padding: const EdgeInsets.only(right: Km1Space.sm),
         child: Row(children: [
           Expanded(
-            child: Koguchi(
+            child: PageStrip(
+              key: ValueKey(low),
               pages: d.pages,
-              current: _page.clamp(0, d.pages.length - 1),
+              current: at,
+              shown: shown,
               rtl: d.rtl,
+              renderer: _r,
+              compact: low,
               onScrub: (p) {
                 _scrub = true;
                 _go(p);
@@ -709,6 +716,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
           IconButton(tooltip: 'ページの一覧', onPressed: _overview, icon: const Km1BIcon(Km1BIconName.grid, inherit: true)),
         ]),
       );
+  }
 }
 
 /// 色を 1 つ選ぶ四角

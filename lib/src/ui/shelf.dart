@@ -1,11 +1,10 @@
 // 設計メモ（KM1 AGENTS.md 2.3）
 //   主役        = 書類の表紙の並び（数のない画面。帯も計器も置かない）
-//   主役の見せ方 = 読みかけの 1 冊を開いた姿で大きく、その下に厚みのある本の並び
-//   次の一歩    = PDF を開く
-//   画面の型    = 一覧 → 追加
-//   まとまり    = メニュー（フォルダーと設定）・操作の 1 行・続きから・本の並び
-//   使う部品    = Km1EmptyState。移動先が本棚と設定だけなので Km1Shell は使わず、フォルダーをそのままメニューにする（ShelfMenu）。
-//                 本（DocCover・ContinueReading・sheaf.dart）は、このアプリだけの表現
+//   主役の見せ方 = 高さをそろえた表紙を、フォルダーごとの段に並べる
+//   次の一歩    = PDF を開く（直前に開いていた本があれば、いちばん上に候補として出す）
+//   画面の型    = 一覧 → 追加。起動したときは必ずここから始め、勝手に本を開かない
+//   まとまり    = 操作の 1 行・前回開いていた本・フォルダーの段
+//   使う部品    = Km1EmptyState。移動先が設定だけなので Km1Shell は使わない。本（DocCover）は自作
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -23,7 +22,7 @@ import 'common.dart';
 import 'page_face.dart';
 import 'reader.dart';
 import 'settings.dart';
-import 'sheaf.dart';
+import 'sheaf.dart' show paperColor;
 
 class ShelfScreen extends ConsumerStatefulWidget {
   const ShelfScreen({super.key});
@@ -32,8 +31,10 @@ class ShelfScreen extends ConsumerStatefulWidget {
 }
 
 class _ShelfScreenState extends ConsumerState<ShelfScreen> {
-  int _tab = 0;
-  String? _folder;
+  bool _settingsOpen = false;
+
+  /// 1 段に入りきらないフォルダーのうち、すべて見せている物
+  final _spread = <String>{};
   String _query = '';
   final _find = TextEditingController();
   final _findFocus = FocusNode();
@@ -76,7 +77,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
     final bad = <String>[];
     for (final (name, bytes) in files) {
       try {
-        last = await _lib.importPdf(name, bytes, askPassword: passwordAsker(context, name), folder: _folder ?? '');
+        last = await _lib.importPdf(name, bytes, askPassword: passwordAsker(context, name));
         ok++;
       } on PasswordCanceled {
         continue;
@@ -114,7 +115,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
     final p = await pickPhotos(camera: camera);
     if (p.isEmpty || !mounted) return;
     final d = await busy(context, '写真 ${p.length}\u00a0枚を書類にしています',
-        () async => _lib.addDoc('写真 ${dateLabel(DateTime.now())}', await _lib.photos(p, memo: false), folder: _folder ?? ''),
+        () async => _lib.addDoc('写真 ${dateLabel(DateTime.now())}', await _lib.photos(p, memo: false)),
         failed: '写真を読めませんでした。JPEG か PNG の写真を選んでください。');
     if (d != null && mounted) _open(d);
   }
@@ -173,16 +174,10 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(libraryProvider);
-    if (_folder != null && !s.folders.contains(_folder)) _folder = null;
-    final c = context.km1;
-    void show(String? f) => setState(() {
-          _tab = 0;
-          _folder = f;
-        });
-    return LayoutBuilder(builder: (context, box) {
-      final side = box.maxWidth >= Km1Breakpoint.xl;
-      final body = _tab == 1
-          ? (side ? const SettingsPage() : _settings())
+    return Scaffold(
+      backgroundColor: context.km1.surface,
+      body: _settingsOpen
+          ? _settings()
           : DropTarget(
               onDragEntered: (_) => setState(() => _dropping = true),
               onDragExited: (_) => setState(() => _dropping = false),
@@ -199,39 +194,23 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
               child: Container(
                 foregroundDecoration: BoxDecoration(
                     border: Border.all(color: _dropping ? context.km1.brandStroke : Colors.transparent, width: Km1Size.strokeThick)),
-                child: _shelf(context, s, side),
+                child: _shelf(context, s),
               ),
-            );
-      return Scaffold(
-        backgroundColor: c.surface,
-        body: side
-            ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                ShelfMenu(
-                  docs: s.docs.values,
-                  folders: s.folders,
-                  folder: _folder,
-                  onSettings: _tab == 1,
-                  onFolder: show,
-                  openSettings: () => setState(() => _tab = 1),
-                ),
-                Expanded(child: body),
-              ])
-            : body,
-      );
-    });
+            ),
+    );
   }
 
-  /// 狭い画面の設定。戻る操作で本棚に戻る
+  /// 設定。戻る操作で本棚に戻る
   Widget _settings() => PopScope(
         canPop: false,
-        onPopInvokedWithResult: (did, _) => did ? null : setState(() => _tab = 0),
+        onPopInvokedWithResult: (did, _) => did ? null : setState(() => _settingsOpen = false),
         child: SafeArea(
           bottom: false,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(Km1Space.xs, Km1Space.sm, Km1Space.xs, 0),
               child: TextButton.icon(
-                  onPressed: () => setState(() => _tab = 0),
+                  onPressed: () => setState(() => _settingsOpen = false),
                   icon: const Km1BIcon(Km1BIconName.arrowLeft, inherit: true),
                   label: const Text('本棚に戻る')),
             ),
@@ -240,56 +219,138 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
         ),
       );
 
-  Widget _shelf(BuildContext context, LibraryState s, bool side) {
+  Widget _shelf(BuildContext context, LibraryState s) {
     final c = context.km1;
-    final all = s.docs.values.toList();
+    final all = [for (final d in s.docs.values) if (d.pages.isNotEmpty) d];
     final q = _query.trim().toLowerCase();
     int newer(Doc a, Doc b) => b.opened.compareTo(a.opened);
-    final list = [
-      for (final d in all)
-        if ((_folder == null || d.folder == _folder) && d.title.toLowerCase().contains(q)) d
-    ]..sort((a, b) => a.pinned != b.pinned ? (a.pinned ? -1 : 1) : (_byName ? a.title.compareTo(b.title) : newer(a, b)));
-    // 読みかけのうち、いちばん最近開いた 1 冊
-    final reading = [for (final d in all) if (d.last > 0) d]..sort(newer);
-    final now = _folder == null && q.isEmpty && reading.isNotEmpty ? reading.first : null;
-    return ColoredBox(
-      color: c.surfaceMuted,
-      child: LayoutBuilder(builder: (context, box) {
-        final wide = box.maxWidth >= 720;
-        final pad = wide ? Km1Space.xxl : Km1Space.lg;
-        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _bar(c, all, s.folders, wide, side, pad),
-          Expanded(
-            child: ListView(padding: EdgeInsets.fromLTRB(pad, Km1Space.xl, pad, Km1Space.xxxl), children: [
-              if (all.isEmpty)
-                Km1EmptyState(
-                  title: '書類はまだありません',
-                  body: 'PDF を開くと、ここに表紙が並びます。${isTouchOs ? '' : 'ファイルをこの画面に置いても開けます。'}',
-                  action: OutlinedButton(onPressed: _sample, child: const Text('使い方の書類で試す')),
-                )
-              else ...[
-                if (now != null) ...[
-                  ContinueReading(key: ValueKey('now-${now.id}'), doc: now, onOpen: () => _open(now)),
-                  const SizedBox(height: Km1Space.xxl),
-                ],
-                if (list.isEmpty)
-                  Km1EmptyState(title: '「${_query.trim()}」に合う書類はありません', body: '名前の一部だけでも探せます。')
-                else
-                  _books(list, box.maxWidth - pad * 2),
+    all.sort((a, b) => a.pinned != b.pinned ? (a.pinned ? -1 : 1) : (_byName ? a.title.compareTo(b.title) : newer(a, b)));
+    final last = q.isEmpty && all.length > 1 ? all.reduce((a, b) => newer(a, b) <= 0 ? a : b) : null;
+    final hits = [for (final d in all) if (d.title.toLowerCase().contains(q)) d];
+    return LayoutBuilder(builder: (context, box) {
+      final wide = box.maxWidth >= 720;
+      final pad = wide ? Km1Space.xxl : Km1Space.lg;
+      final width = box.maxWidth - pad * 2;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _bar(c, all, wide, pad),
+        Expanded(
+          child: ListView(padding: EdgeInsets.fromLTRB(pad, Km1Space.sm, pad, Km1Space.xxxl), children: [
+            if (all.isEmpty)
+              Km1EmptyState(
+                title: '書類はまだありません',
+                body: 'PDF を開くと、ここに表紙が並びます。${isTouchOs ? '' : 'ファイルをこの画面に置いても開けます。'}',
+                action: OutlinedButton(onPressed: _sample, child: const Text('使い方の書類で試す')),
+              )
+            else if (hits.isEmpty)
+              Km1EmptyState(title: '「${_query.trim()}」に合う書類はありません', body: '名前の一部だけでも探せます。')
+            else if (q.isNotEmpty)
+              _group(c, '見つかった書類', hits, width, wide, all: true)
+            else ...[
+              if (last != null) ...[
+                Align(alignment: Alignment.centerLeft, child: LastOpened(key: ValueKey('last-${last.id}'), doc: last, onOpen: () => _open(last))),
+                const SizedBox(height: Km1Space.xxl),
               ],
-            ]),
-          ),
-        ]);
-      }),
-    );
+              ..._groups(c, s.folders, all, width, wide),
+            ],
+          ]),
+        ),
+      ]);
+    });
   }
 
-  /// 題名・探す・追加の 1 行。左にメニューがない幅では、その下にフォルダーを並べる
-  Widget _bar(Km1Colors c, List<Doc> all, List<String> folders, bool wide, bool side, double pad) {
+  static const _gap = Km1Space.xl;
+
+  /// 表紙の大きさ。高さをそろえ、極端に横長の物だけ幅で止める
+  Size _face(Doc d, double width, bool wide) {
+    final p = d.pages.first;
+    final h = wide ? 208.0 : 176.0;
+    final w = h * p.width / p.height;
+    final max = math.min(width, h * 1.8);
+    return w > max ? Size(max, max * p.height / p.width) : Size(w, h);
+  }
+
+  double _span(Doc d, double width, bool wide) => math.max(_face(d, width, wide).width, 96);
+
+  /// フォルダーごとの段。冊数の少ないフォルダーは、入るだけ同じ段に並べて間延びを防ぐ
+  List<Widget> _groups(Km1Colors c, List<String> folders, List<Doc> all, double width, bool wide) {
+    if (folders.isEmpty) return [_group(c, 'すべての書類', all, width, wide, all: true)];
+    const between = Km1Space.xxxl + Km1Space.lg;
+    final lines = <List<Widget>>[];
+    var used = double.infinity;
+    for (final f in [...folders, '']) {
+      final docs = [for (final d in all) if (d.folder == f) d];
+      if (docs.isEmpty) continue;
+      final w = docs.fold(-_gap, (n, d) => n + _gap + _span(d, width, wide));
+      final name = f.isEmpty ? 'フォルダーなし' : f;
+      if (w <= width) {
+        final item = SizedBox(width: math.min(width, math.max(w, 120)), child: _group(c, name, docs, width, wide, all: true));
+        if (used + between + w <= width) {
+          lines.last.addAll([const SizedBox(width: between), item]);
+          used += between + w;
+        } else {
+          lines.add([item]);
+          used = math.max(w, 120);
+        }
+      } else {
+        lines.add([Expanded(child: _group(c, name, docs, width, wide, all: _spread.contains(f), onSpread: () => setState(() => _spread.contains(f) ? _spread.remove(f) : _spread.add(f))))]);
+        used = double.infinity;
+      }
+    }
+    return [
+      for (final l in lines) ...[Row(crossAxisAlignment: CrossAxisAlignment.start, children: l), const SizedBox(height: Km1Space.xl)],
+    ];
+  }
+
+  /// 見出しと表紙の並び。[all] でなければ 1 段に入るだけ見せる
+  Widget _group(Km1Colors c, String name, List<Doc> docs, double width, bool wide, {required bool all, VoidCallback? onSpread}) {
+    var shown = docs;
+    if (!all) {
+      var used = 0.0, k = 0;
+      for (final d in docs) {
+        used += (k == 0 ? 0 : _gap) + _span(d, width, wide);
+        if (used > width && k > 0) break;
+        k++;
+      }
+      shown = docs.sublist(0, k);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: context.km1Target),
+        child: Row(children: [
+          Flexible(
+            child: Semantics(
+                header: true, child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Km1Text.subtitle2.copyWith(color: c.ink))),
+          ),
+          const SizedBox(width: Km1Space.sm),
+          Text('${docs.length}\u00a0冊', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
+          if (onSpread != null) ...[
+            const SizedBox(width: Km1Space.sm),
+            TextButton(
+                onPressed: onSpread,
+                child: Text(all ? '1\u00a0段に戻す' : 'すべて見る', semanticsLabel: all ? '「$name」を 1 段に戻す' : '「$name」をすべて見る')),
+          ],
+        ]),
+      ),
+      const SizedBox(height: Km1Space.xs),
+      Wrap(spacing: _gap, runSpacing: Km1Space.md, children: [
+        for (final d in shown)
+          SizedBox(
+            width: _span(d, width, wide),
+            child: DocCover(
+                key: ValueKey(d.id),
+                doc: d,
+                face: _face(d, width, wide),
+                height: wide ? 208 : 176,
+                onOpen: () => _open(d),
+                onMenu: () => _menu(d)),
+          ),
+      ]),
+    ]);
+  }
+
+  /// 題名・探す・追加の 1 行
+  Widget _bar(Km1Colors c, List<Doc> all, bool wide, double pad) {
     void sort() => setState(() => _byName = !_byName);
-    final sortButton = TextButton.icon(
-        onPressed: sort, icon: const Km1BIcon(Km1BIconName.sort, inherit: true), label: Text(_byName ? '名前順' : '開いた順'));
-    final count = all.where((d) => _folder == null || d.folder == _folder).length;
     final search = Semantics(
       label: '名前で探す',
       child: TextField(
@@ -297,359 +358,148 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
         focusNode: _findFocus,
         onChanged: (v) => setState(() => _query = v),
         decoration: const InputDecoration(
-          prefixIcon: Padding(padding: EdgeInsets.all(Km1Space.sm), child: Km1BIcon(Km1BIconName.search, inherit: true)),
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(vertical: Km1Space.sm),
+          hintText: '名前で探す',
+          prefixIcon: Padding(
+              padding: EdgeInsets.symmetric(horizontal: Km1Space.sm), child: Km1BIcon(Km1BIconName.search, size: Km1Size.iconSm, inherit: true)),
           prefixIconConstraints: BoxConstraints(),
         ),
       ),
     );
-    final finding = !wide && _finding;
-    return Container(
-      decoration: BoxDecoration(color: c.surface, border: Border(bottom: BorderSide(color: c.strokeSubtle))),
-      child: SafeArea(
-        bottom: false,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(pad, Km1Space.md, wide ? pad : Km1Space.sm, side ? Km1Space.md : Km1Space.sm),
-            child: Row(children: [
-              if (finding) ...[
-                Expanded(child: search),
-                IconButton(
-                    tooltip: '探すのを終える',
-                    onPressed: () => setState(() {
-                          _finding = false;
-                          _query = '';
-                          _find.clear();
-                        }),
-                    icon: const Km1BIcon(Km1BIconName.dismiss, inherit: true)),
-              ] else ...[
-                Expanded(
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
-                    Flexible(
-                      child: Semantics(
-                          header: true,
-                          child: Text(side ? _folder ?? 'すべて' : '本棚',
-                              maxLines: 1, overflow: TextOverflow.ellipsis, style: Km1Text.subtitle1.copyWith(color: c.ink))),
-                    ),
-                    const SizedBox(width: Km1Space.sm),
-                    if (wide && all.isNotEmpty) Text('$count\u00a0冊', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
-                  ]),
-                ),
-                if (side && all.isNotEmpty) ...[sortButton, const SizedBox(width: Km1Space.sm)],
-                if (wide && all.isNotEmpty) ...[SizedBox(width: 240, child: search), const SizedBox(width: Km1Space.sm)],
-                if (!wide && all.isNotEmpty)
-                  IconButton(
-                      tooltip: '名前で探す',
-                      onPressed: () {
-                        setState(() => _finding = true);
-                        WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _findFocus.requestFocus() : null);
-                      },
-                      icon: const Km1BIcon(Km1BIconName.search, inherit: true)),
-                if (ref.watch(accountProvider).on) _SyncButton(onSettings: () => setState(() => _tab = 1)),
-                if (wide)
-                  TextButton.icon(
-                      onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true), label: const Text('写真から'))
-                else
-                  IconButton(tooltip: '写真から作る', onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true)),
-                if (!side) IconButton(tooltip: '設定', onPressed: () => setState(() => _tab = 1), icon: const Km1BIcon(Km1BIconName.settings, inherit: true)),
-                const SizedBox(width: Km1Space.sm),
-                // とても狭い画面では、題名が消えないように短くする
-                Semantics(
-                  label: 'PDF を開く',
-                  button: true,
-                  excludeSemantics: true,
-                  onTap: _pick,
-                  child: FilledButton(onPressed: _pick, child: Text(MediaQuery.sizeOf(context).width < 360 ? '開く' : 'PDF を開く')),
-                ),
-                if (!wide) const SizedBox(width: Km1Space.sm),
-              ],
-            ]),
-          ),
-          if (!side && all.isNotEmpty)
-            Padding(
-              padding: EdgeInsets.only(left: pad - Km1Space.md, right: wide ? pad - Km1Space.md : 0),
-              child: Row(children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(children: [
-                      _FolderTab('すべて', selected: _folder == null, onTap: () => setState(() => _folder = null)),
-                      for (final f in folders) _FolderTab(f, selected: _folder == f, onTap: () => setState(() => _folder = f)),
-                    ]),
-                  ),
-                ),
-                if (wide)
-                  sortButton
-                else
-                  Padding(
-                    padding: const EdgeInsets.only(right: Km1Space.sm),
-                    child: IconButton(
-                        tooltip: _byName ? '名前順。開いた順に変える' : '開いた順。名前順に変える',
-                        onPressed: () {
-                          sort();
-                          toast(context, _byName ? '名前順に並べました' : '開いた順に並べました');
-                        },
-                        icon: const Km1BIcon(Km1BIconName.sort, inherit: true)),
-                  ),
-              ]),
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(pad, Km1Space.md, wide ? pad : Km1Space.sm, Km1Space.sm),
+        child: Row(children: [
+          if (!wide && _finding) ...[
+            Expanded(child: search),
+            IconButton(
+                tooltip: '探すのを終える',
+                onPressed: () => setState(() {
+                      _finding = false;
+                      _query = '';
+                      _find.clear();
+                    }),
+                icon: const Km1BIcon(Km1BIconName.dismiss, inherit: true)),
+          ] else ...[
+            Expanded(
+              child: Semantics(
+                  header: true,
+                  child: Text('本棚', maxLines: 1, overflow: TextOverflow.ellipsis, style: Km1Text.subtitle1.copyWith(color: c.ink))),
             ),
+            if (wide && all.length > 1)
+              TextButton.icon(
+                  onPressed: sort, icon: const Km1BIcon(Km1BIconName.sort, inherit: true), label: Text(_byName ? '名前順' : '開いた順')),
+            if (wide && all.isNotEmpty) ...[const SizedBox(width: Km1Space.sm), SizedBox(width: 240, child: search), const SizedBox(width: Km1Space.sm)],
+            if (!wide && all.isNotEmpty)
+              IconButton(
+                  tooltip: '名前で探す',
+                  onPressed: () {
+                    setState(() => _finding = true);
+                    WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _findFocus.requestFocus() : null);
+                  },
+                  icon: const Km1BIcon(Km1BIconName.search, inherit: true)),
+            if (wide && ref.watch(accountProvider).on) _SyncButton(onSettings: () => setState(() => _settingsOpen = true)),
+            if (wide)
+              TextButton.icon(onPressed: _fromPhotos, icon: const Km1BIcon(Km1BIconName.camera, inherit: true), label: const Text('写真から')),
+            if (wide)
+              IconButton(
+                  tooltip: '設定', onPressed: () => setState(() => _settingsOpen = true), icon: const Km1BIcon(Km1BIconName.settings, inherit: true))
+            else
+              IconButton(tooltip: 'そのほかの操作', onPressed: () => _more(all), icon: const Km1BIcon(Km1BIconName.more, inherit: true)),
+            const SizedBox(width: Km1Space.sm),
+            FilledButton(onPressed: _pick, child: const Text('PDF を開く')),
+            if (!wide) const SizedBox(width: Km1Space.sm),
+          ],
         ]),
       ),
     );
   }
 
-  /// 本を棚に並べる。縦の本も横の資料も同じくらいの面積にし、下をそろえる
-  Widget _books(List<Doc> docs, double width) {
-    final phone = width < 560;
-    const gap = Km1Space.xl;
-    final cell = phone ? (width - gap) / 2 : 0.0;
-    Size face(Doc d) {
-      final p = d.pages.first;
-      final r = p.width / p.height;
-      final area = phone ? cell * cell * 1.05 : 168.0 * 220;
-      var w = math.sqrt(area * r), h = w / r;
-      final maxW = phone ? cell - 20 : 260.0, maxH = phone ? cell * 1.36 : 240.0;
-      final k = math.min(1.0, math.min(maxW / w, maxH / h));
-      w *= k;
-      h *= k;
-      return Size(w.floorToDouble(), h.floorToDouble());
+  /// 狭い画面で、上の行に入らない操作
+  Future<void> _more(List<Doc> all) async {
+    final on = ref.read(accountProvider).on;
+    final a = await choose<String>(context, '本棚', [
+      const Choice('photo', '写真から作る', Km1BIconName.camera),
+      if (all.length > 1) Choice('sort', _byName ? '開いた順に並べる' : '名前順に並べる', Km1BIconName.sort),
+      if (on) const Choice('sync', 'いま同期する', Km1BIconName.sync),
+      const Choice('settings', '設定', Km1BIconName.settings),
+    ]);
+    if (a == null || !mounted) return;
+    switch (a) {
+      case 'photo':
+        await _fromPhotos();
+      case 'sort':
+        setState(() => _byName = !_byName);
+      case 'sync':
+        await syncNow(context, ref, () => setState(() => _settingsOpen = true));
+      case 'settings':
+        setState(() => _settingsOpen = true);
     }
-
-    return Wrap(
-      spacing: gap,
-      runSpacing: Km1Space.xxl,
-      crossAxisAlignment: WrapCrossAlignment.end,
-      children: [
-        for (final d in docs)
-          if (d.pages.isNotEmpty)
-            SizedBox(
-              width: phone ? cell : math.max(150, face(d).width) + 20,
-              child: DocCover(key: ValueKey(d.id), doc: d, face: face(d), onOpen: () => _open(d), onMenu: () => _menu(d)),
-            ),
-      ],
-    );
   }
 }
 
-/// 広い画面の左のメニュー。フォルダーを冊数つきで並べ、設定はいちばん下に置く
-class ShelfMenu extends StatelessWidget {
-  const ShelfMenu({
-    super.key,
-    required this.docs,
-    required this.folders,
-    required this.folder,
-    required this.onSettings,
-    required this.onFolder,
-    required this.openSettings,
-  });
-  final Iterable<Doc> docs;
-  final List<String> folders;
-
-  /// 選んでいるフォルダー。null は「すべて」
-  final String? folder;
-
-  /// 設定を開いているか
-  final bool onSettings;
-  final ValueChanged<String?> onFolder;
-  final VoidCallback openSettings;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.km1;
-    Widget row(Km1BIconName icon, String label, {int? count, required bool on, required VoidCallback onTap}) => Semantics(
-          button: true,
-          selected: on,
-          label: count == null ? label : '$label、$count 冊',
-          excludeSemantics: true,
-          onTap: onTap,
-          child: Material(
-            color: on ? c.surfaceSunken : Colors.transparent,
-            borderRadius: BorderRadius.circular(Km1Radius.md),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onTap,
-              child: Container(
-                constraints: BoxConstraints(minHeight: math.max(36, context.km1Target)),
-                padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
-                child: Row(children: [
-                  Km1BIcon(icon, filled: on, color: on ? c.brandInk : c.inkSecondary),
-                  const SizedBox(width: Km1Space.md),
-                  Expanded(
-                    child: Text(label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: (on ? Km1Text.body1Strong : Km1Text.body1).copyWith(color: c.ink)),
-                  ),
-                  if (count != null)
-                    Text('$count',
-                        style: Km1Text.caption1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()])),
-                ]),
-              ),
-            ),
-          ),
-        );
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      label: 'メニュー',
-      child: Container(
-        width: 224,
-        decoration: BoxDecoration(color: c.surface, border: Border(right: BorderSide(color: c.strokeSubtle))),
-        padding: const EdgeInsets.symmetric(horizontal: Km1Space.sm, vertical: Km1Space.lg),
-        child: SafeArea(
-          right: false,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
-              child: Text('ぱらぱらPDF', style: Km1Text.subtitle2.copyWith(color: c.ink)),
-            ),
-            const SizedBox(height: Km1Space.lg),
-            Expanded(
-              child: ListView(padding: EdgeInsets.zero, children: [
-                row(Km1BIconName.book, 'すべて', count: docs.length, on: !onSettings && folder == null, onTap: () => onFolder(null)),
-                if (folders.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(Km1Space.md, Km1Space.lg, Km1Space.md, Km1Space.xs),
-                    child: Text('フォルダー', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
-                  ),
-                  for (final f in folders)
-                    row(Km1BIconName.folder, f,
-                        count: docs.where((d) => d.folder == f).length, on: !onSettings && folder == f, onTap: () => onFolder(f)),
-                ],
-              ]),
-            ),
-            row(Km1BIconName.settings, '設定', on: onSettings, onTap: openSettings),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-/// フォルダーの見出し。塗らずに、文字の濃さと下の線だけで示す
-class _FolderTab extends StatelessWidget {
-  const _FolderTab(this.label, {required this.selected, required this.onTap});
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) {
-    final c = context.km1;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: context.km1Target,
-          padding: const EdgeInsets.symmetric(horizontal: Km1Space.md),
-          // 下線は文字の幅だけに引く
-          child: Container(
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: selected ? c.brandStroke : Colors.transparent, width: Km1Size.strokeThick))),
-            child: Text(label, style: (selected ? Km1Text.body1Strong : Km1Text.body1).copyWith(color: selected ? c.ink : c.inkSecondary)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 読みかけの 1 冊を、開いた姿で出す。左右の紙の厚みが、読んだ量と残りの量になる
-class ContinueReading extends ConsumerWidget {
-  const ContinueReading({super.key, required this.doc, required this.onOpen});
+/// 直前に開いていた本の候補。押したときだけ、前回のページから開く
+class LastOpened extends ConsumerWidget {
+  const LastOpened({super.key, required this.doc, required this.onOpen});
   final Doc doc;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.km1;
-    final d = doc, n = d.pages.length, at = d.last.clamp(0, n - 1);
-    final r = ref.watch(rendererProvider);
-    return LayoutBuilder(builder: (context, box) {
-      final wide = box.maxWidth >= 640;
-      final p = d.pages[at];
-      // 縦の本は見開き、横の資料は 1 枚で見せる
-      final two = wide && p.height > p.width && n > 1;
-      final v = two ? viewsOf(n, two: true, coverAlone: d.coverAlone).firstWhere((v) => v.contains(at)) : [at];
-      final h = wide ? 264.0 : 132.0;
-      final w = math.min(h * p.width / p.height, wide ? 400.0 : 148.0);
-      final ph = w * p.height / p.width;
-      final max = wide ? 12.0 : 7.0;
-      final read = sheafDepth(at, max: max), rest = sheafDepth(n - 1 - at, max: max);
-      final (l, rr) = d.rtl ? (rest, read) : (read, rest);
-      final faces = d.rtl ? v.reversed.toList() : v;
-      final book = CustomPaint(
-        painter: _OpenBook(l, rr, c.stroke),
-        child: Padding(
-          padding: EdgeInsets.only(left: l, right: rr, bottom: 2),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            for (final (k, i) in faces.indexed)
-              SizedBox(
-                width: w,
-                height: ph,
-                child: i == null
-                    ? null
-                    : CustomPaint(
-                        foregroundPainter: two ? GutterPainter(hingeLeft: k == 1) : null,
-                        child: Container(
-                          foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
-                          child: PageFace(page: d.pages[i], renderer: r, width: w),
-                        ),
-                      ),
-              ),
-          ]),
-        ),
-      );
-      final text = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        Text('続きから', style: Km1Text.caption1.copyWith(color: c.inkSecondary)),
-        const SizedBox(height: Km1Space.xs),
-        Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: (wide ? Km1Text.title : Km1Text.subtitle2).copyWith(color: c.ink)),
-        const SizedBox(height: Km1Space.xs),
-        DefaultTextStyle.merge(
-          style: Km1Text.body1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()]),
-          child: Wrap(spacing: Km1Space.lg, children: [
-            Text.rich(TextSpan(children: [
-              TextSpan(text: '${at + 1}', style: Km1Text.body1Strong.copyWith(color: c.ink)),
-              TextSpan(text: ' / $n\u00a0ページ'),
-            ])),
-            if (d.noteCount > 0) Text('付箋 ${d.noteCount}\u00a0枚'),
-          ]),
-        ),
-        if (wide) ...[
-          const SizedBox(height: Km1Space.lg),
-          OutlinedButton(onPressed: onOpen, child: const Text('続きを読む')),
-        ],
-      ]);
-      return Semantics(
-        button: !wide,
-        label: wide ? null : '「${d.title}」の続きを読む',
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            onTap: onOpen,
-            behavior: HitTestBehavior.opaque,
-            child: Row(children: [book, SizedBox(width: wide ? Km1Space.xxl : Km1Space.lg), Expanded(child: text)]),
+    final n = doc.pages.length, at = doc.last.clamp(0, n - 1);
+    final p = doc.pages[at];
+    final w = math.min(96 * p.width / p.height, 128.0);
+    final small = Km1Text.caption1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()]);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 640),
+      child: Material(
+        color: c.surfaceMuted,
+        borderRadius: BorderRadius.circular(Km1Radius.md),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onOpen,
+          child: Semantics(
+            button: true,
+            child: Padding(
+              padding: const EdgeInsets.all(Km1Space.lg),
+              child: Row(children: [
+                Container(
+                  foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
+                  child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: w),
+                ),
+                const SizedBox(width: Km1Space.lg),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text('前回開いていた本', style: small),
+                    const SizedBox(height: Km1Space.xxs),
+                    Text(doc.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Km1Text.subtitle2.copyWith(color: c.ink)),
+                    const SizedBox(height: Km1Space.xxs),
+                    Text(at > 0 ? '${at + 1} / $n\u00a0ページ' : '$n\u00a0ページ', style: small),
+                  ]),
+                ),
+                const SizedBox(width: Km1Space.sm),
+                Km1BIcon(Km1BIconName.chevronRight, color: c.inkSecondary),
+              ]),
+            ),
           ),
         ),
-      );
-    });
+      ),
+    );
   }
 }
 
-class _OpenBook extends CustomPainter {
-  const _OpenBook(this.left, this.right, this.edge);
-  final double left, right;
-  final Color edge;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final page = Rect.fromLTRB(left, 0, size.width - right, size.height - 2);
-    paintOpenSide(canvas, page, left, left: true, edge: edge);
-    paintOpenSide(canvas, page, right, left: false, edge: edge);
-  }
-
-  @override
-  bool shouldRepaint(_OpenBook o) => o.left != left || o.right != right || o.edge != edge;
+/// いま同期して、結果を知らせる
+Future<void> syncNow(BuildContext context, WidgetRef ref, VoidCallback onSettings) async {
+  final p = ref.read(accountProvider).phase;
+  if (p == SyncPhase.needsLogin || p == SyncPhase.full) return onSettings();
+  await ref.read(accountProvider.notifier).sync();
+  final b = ref.read(accountProvider);
+  if (!context.mounted) return;
+  if (b.phase == SyncPhase.idle) toast(context, syncedText(b));
+  if (b.message != null) toast(context, b.message!);
 }
 
 /// いまの同期の様子と、押したときの同期
@@ -666,15 +516,7 @@ class _SyncButton extends ConsumerWidget {
       _ => ('同期', Km1BIconName.sync),
     };
     return TextButton.icon(
-      onPressed: () async {
-        final p = ref.read(accountProvider).phase;
-        if (p == SyncPhase.needsLogin || p == SyncPhase.full) return onSettings();
-        await ref.read(accountProvider.notifier).sync();
-        final b = ref.read(accountProvider);
-        if (!context.mounted) return;
-        if (b.phase == SyncPhase.idle) toast(context, syncedText(b));
-        if (b.message != null) toast(context, b.message!);
-      },
+      onPressed: () => syncNow(context, ref, onSettings),
       icon: Km1BIcon(icon, inherit: true),
       label: Text(label),
     );
@@ -683,9 +525,12 @@ class _SyncButton extends ConsumerWidget {
 
 /// 本棚の 1 冊。表紙の上を横になぞると、開かずに中をぱらぱら見られる。
 class DocCover extends ConsumerStatefulWidget {
-  const DocCover({super.key, required this.doc, required this.face, required this.onOpen, required this.onMenu});
+  const DocCover({super.key, required this.doc, required this.face, required this.height, required this.onOpen, required this.onMenu});
   final Doc doc;
   final Size face;
+
+  /// 段の高さ。低い表紙は、下にそろえる
+  final double height;
   final VoidCallback onOpen;
   final VoidCallback onMenu;
   @override
@@ -709,7 +554,6 @@ class _DocCoverState extends ConsumerState<DocCover> {
     final i = (_peek ?? 0).clamp(0, n - 1);
     final p = d.pages[i];
     final Size(width: w, height: h) = widget.face;
-    final depth = sheafDepth(n);
     // 中のページの形が表紙と違っても、表紙の枠に収める
     final fit = math.min(w, h * p.width / p.height);
     final small = Km1Text.caption1.copyWith(color: c.inkSecondary, fontFeatures: const [FontFeature.tabularFigures()]);
@@ -727,50 +571,38 @@ class _DocCoverState extends ConsumerState<DocCover> {
             onHorizontalDragUpdate: (e) => _at(e.localPosition.dx, w),
             onHorizontalDragEnd: (_) => setState(() => _peek = null),
             onHorizontalDragCancel: () => setState(() => _peek = null),
-            child: CustomPaint(
-              painter: BookSidePainter(pages: d.pages, face: widget.face, depth: depth, edge: c.stroke),
-              child: Padding(
-                padding: EdgeInsets.only(right: depth, bottom: depth * 0.6), // km1-allow: SPACE 余白ではなく、紙の厚みの分の場所
-                child: Container(
-                  width: w,
-                  height: h,
-                  color: paperColor,
-                  foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
-                  alignment: Alignment.center,
-                  child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: _peek == null, showNotes: false),
-                ),
+            child: Container(
+              height: widget.height,
+              alignment: Alignment.bottomLeft,
+              child: Container(
+                width: w,
+                height: h,
+                color: paperColor,
+                foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
+                alignment: Alignment.center,
+                child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: _peek == null, showNotes: false),
               ),
             ),
           ),
         ),
       ),
       const SizedBox(height: Km1Space.sm),
-      // 題名が 1 行でも 2 行でも、本の足元がそろう高さにする
-      SizedBox(
-        height: MediaQuery.textScalerOf(context).scale(60),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Km1Text.body1Strong.copyWith(color: c.ink)),
-              Row(children: [
-                if (d.pinned) ...[
-                  Km1BIcon(Km1BIconName.pin, size: Km1Size.iconSm, color: c.inkSecondary, semanticLabel: 'ピン留め'),
-                  const SizedBox(width: Km1Space.xxs),
-                ],
-                Flexible(
-                  child: Text(_peek != null ? '${i + 1} / $n' : d.last > 0 ? '${d.last + 1} / $n' : '$n\u00a0ページ',
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
-                ),
-              ]),
-            ]),
-          ),
-          IconButton(
-              tooltip: '「${d.title}」の操作',
-              color: c.inkSecondary,
-              onPressed: widget.onMenu,
-              icon: const Km1BIcon(Km1BIconName.moreVertical, inherit: true)),
-        ]),
-      ),
+      Text(d.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Km1Text.body1Strong.copyWith(color: c.ink)),
+      Row(children: [
+        if (d.pinned) ...[
+          Km1BIcon(Km1BIconName.pin, size: Km1Size.iconSm, color: c.inkSecondary, semanticLabel: 'ピン留め'),
+          const SizedBox(width: Km1Space.xxs),
+        ],
+        Expanded(
+          child: Text(_peek != null ? '${i + 1} / $n' : d.last > 0 ? '${d.last + 1} / $n' : '$n\u00a0ページ',
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
+        ),
+        IconButton(
+            tooltip: '「${d.title}」の操作',
+            color: c.inkSecondary,
+            onPressed: widget.onMenu,
+            icon: const Km1BIcon(Km1BIconName.moreVertical, inherit: true)),
+      ]),
     ]);
   }
 }
