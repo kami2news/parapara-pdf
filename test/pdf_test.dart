@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:parapara_pdf/src/export.dart';
 import 'package:parapara_pdf/src/library.dart';
 import 'package:parapara_pdf/src/memo_pdf.dart';
 import 'package:parapara_pdf/src/models.dart';
+import 'package:parapara_pdf/src/render.dart';
 import 'package:parapara_pdf/src/sample.dart';
 import 'package:pdf/pdf.dart' show PdfPageFormat;
 import 'package:pdf/widgets.dart' as pw;
@@ -22,6 +24,30 @@ Future<Uint8List> rotated() async {
   final o = await PdfDocument.createNew(sourceName: 'r2');
   o.pages = [for (final r in PdfPageRotation.values) d.pages[0].rotatedTo(r)];
   return o.encodePdf();
+}
+
+/// PDF をファイルとして置く端末のまね
+class FileStorage extends MemoryStorage {
+  FileStorage(this.dir);
+  final Directory dir;
+  int reads = 0;
+  File _f(String id) => File('${dir.path}/$id.pdf');
+  @override
+  bool get files => true;
+  @override
+  Future<void> putPdf(String id, Uint8List bytes) => _f(id).writeAsBytes(bytes);
+  @override
+  Future<Uint8List?> getPdf(String id) {
+    reads++;
+    return _f(id).readAsBytes();
+  }
+
+  @override
+  Future<String?> pdfPath(String id) async => _f(id).path;
+  @override
+  Future<void> deletePdf(String id) => _f(id).delete();
+  @override
+  Future<List<String>> pdfIds() async => [for (final f in dir.listSync()) f.uri.pathSegments.last.replaceAll('.pdf', '')];
 }
 
 void main() {
@@ -107,6 +133,66 @@ void main() {
     final a = await Future.wait([for (final p in doc.pages) r.image(p, 240), r.image(doc.pages[0], 240)])
         .timeout(const Duration(seconds: 20));
     expect(a.every((i) => i != null && i.width == 240), isTrue);
+  });
+
+  test('急ぐ絵を先に描き、要らなくなった絵は描かない', () async {
+    final doc = await box.read(libraryProvider.notifier).importPdf('見本', await samplePdf());
+    final r = box.read(rendererProvider);
+    final order = <String>[];
+    var gone = false;
+    Future<void> ask(String n, int i, Rank k, [bool Function()? w]) async {
+      final img = await r.image(doc.pages[i], 240, rank: k, wanted: w);
+      order.add('$n${img == null ? 'なし' : ''}');
+      img?.dispose();
+    }
+
+    // 1 枚目を描いている間に頼む
+    final all = [
+      ask('初め', 0, Rank.warm),
+      ask('先回り', 1, Rank.warm),
+      ask('前の並び', 2, Rank.small),
+      ask('次の並び', 3, Rank.small),
+      ask('消えた', 4, Rank.sharp, () => !gone),
+      ask('いま', 5, Rank.now),
+    ];
+    gone = true;
+    await Future.wait(all);
+    expect(order.where((n) => !n.startsWith('消えた')), ['初め', 'いま', '次の並び', '前の並び', '先回り']);
+    expect(order, contains('消えたなし'));
+    expect(r.drawn, 5);
+  });
+
+  test('表紙は控えから出し、次からは PDF を開かない', () async {
+    final doc = await box.read(libraryProvider.notifier).importPdf('見本', await samplePdf());
+    (await box.read(rendererProvider).cover(doc.pages[0]))!.dispose();
+    expect(store.covers.length, 1);
+    final again = PageRenderer((_) => throw StateError('PDF を開いた'), loadCover: store.getCover);
+    final i = (await again.cover(doc.pages[0]))!;
+    expect(i.width, PageRenderer.coverWidth(doc.pages[0]));
+    expect(again.drawn, 0);
+    await box.read(libraryProvider.notifier).remove(doc.id);
+    expect(store.covers, isEmpty);
+  });
+
+  test('ページごとに覚えた文字は、まとめて直した物と同じ', () async {
+    final doc = await box.read(libraryProvider.notifier).importPdf('"見本"', await samplePdf());
+    final d = doc.copyWith(pages: [doc.pages[0].copyWith(ink: [line]), ...doc.pages.skip(1)]);
+    expect(jsonDecode(d.encode()), jsonDecode(jsonEncode(d.toJson())));
+  });
+
+  test('ファイルに置ける端末では、ファイルから直に開く', () async {
+    final dir = Directory.systemTemp.createTempSync('parapara');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final s = FileStorage(dir);
+    final b = ProviderContainer(overrides: [storageProvider.overrideWithValue(s)]);
+    final lib = b.read(libraryProvider.notifier);
+    final doc = await lib.importPdf('見本', await samplePdf());
+    (await b.read(rendererProvider).image(doc.pages[0], 240))!.dispose();
+    expect(s.reads, 0, reason: '中身をメモリに読み込んでいない');
+    await expectLater(lib.importPdf('壊れた', Uint8List.fromList([1, 2, 3])), throwsA(anything));
+    expect(dir.listSync().length, 1, reason: '開けなかった物を残さない');
+    await lib.remove(doc.id);
+    expect(dir.listSync(), isEmpty);
   });
 
   test('見開きの組み合わせ', () {

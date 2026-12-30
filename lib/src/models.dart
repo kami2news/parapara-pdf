@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show Offset;
 
@@ -109,6 +110,10 @@ class PageRef {
         if (ink.isNotEmpty) 'k': [for (final s in ink) s.toJson()],
         if (notes.isNotEmpty) 'o': [for (final n in notes) n.toJson()],
       };
+  // 書き込みの多いページを、めくるたびに文字に直さないよう、直した物を覚えておく（中身は変わらない）
+  static final _encoded = Expando<String>();
+  String encode() => _encoded[this] ??= jsonEncode(toJson());
+
   factory PageRef.fromJson(Map<String, Object?> j) => PageRef(
         id: j['i']! as String,
         src: j['s']! as String,
@@ -184,7 +189,13 @@ class Doc {
         pages: pages ?? this.pages,
       );
 
-  Map<String, Object?> toJson() => {
+  /// toJson を文字にした物。ページごとに覚えている分を使う
+  String encode() {
+    final head = jsonEncode(toJson(withPages: false));
+    return '${head.substring(0, head.length - 1)},"pages":[${pages.map((p) => p.encode()).join(',')}]}';
+  }
+
+  Map<String, Object?> toJson({bool withPages = true}) => {
         'id': id,
         'title': title,
         'added': added.millisecondsSinceEpoch,
@@ -196,7 +207,7 @@ class Doc {
         'cover': coverAlone,
         'last': last,
         'mod': mod,
-        'pages': [for (final p in pages) p.toJson()],
+        if (withPages) 'pages': [for (final p in pages) p.toJson()],
       };
   factory Doc.fromJson(Map<String, Object?> j) => Doc(
         id: j['id']! as String,
@@ -215,7 +226,19 @@ class Doc {
 }
 
 /// 見開きの組み合わせ。1 組は読む順に並んだページ番号（null は空き）。
+///
+/// めくる間は毎コマ聞かれるので、直前の答えを覚えておく。
 List<List<int?>> viewsOf(int n, {required bool two, required bool coverAlone}) {
+  final k = (n, two, coverAlone);
+  if (_viewsKey == k) return _viewsLast;
+  _viewsKey = k;
+  return _viewsLast = List.unmodifiable(_viewsOf(n, two, coverAlone));
+}
+
+(int, bool, bool)? _viewsKey;
+List<List<int?>> _viewsLast = const [];
+
+List<List<int?>> _viewsOf(int n, bool two, bool coverAlone) {
   if (!two) return [for (var i = 0; i < n; i++) [i]];
   final v = <List<int?>>[];
   var i = 0;

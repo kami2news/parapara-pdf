@@ -166,7 +166,7 @@ class _PageStripState extends State<PageStrip> {
                 height: h,
                 foregroundDecoration: BoxDecoration(border: Border.all(color: on ? c.brandStroke : c.stroke, width: on ? 2 : 1)),
                 child: Stack(children: [
-                  PageFace(page: p, renderer: widget.renderer, width: w, sharp: false, showNotes: false),
+                  PageFace(page: p, renderer: widget.renderer, width: w, sharp: false, rank: Rank.small, showNotes: false),
                   // 付箋のあるページは、右上の色でわかる
                   for (final (k, t) in p.notes.take(3).indexed)
                     Positioned(right: 0, top: Km1Space.xs + k * 8, child: Container(width: 12, height: 7, color: noteColors[t.color % noteColors.length].$1)),

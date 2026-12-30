@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../library.dart';
 import '../models.dart';
+import '../render.dart';
 import 'common.dart';
 import 'page_face.dart';
 
@@ -177,7 +178,7 @@ class _OverviewScreenState extends ConsumerState<OverviewScreen> {
                                   child: Container(
                                     decoration: BoxDecoration(
                                         border: Border.all(color: on ? c.brandStroke : c.stroke, width: on ? 2 : 1)),
-                                    child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: false),
+                                    child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: false, rank: Rank.small),
                                   ),
                                 ),
                               ),

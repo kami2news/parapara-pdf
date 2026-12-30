@@ -19,6 +19,8 @@ class PageFace extends StatefulWidget {
     required this.renderer,
     required this.width,
     this.sharp = true,
+    this.rank = Rank.now,
+    this.cover = false,
     this.scale = 1,
     this.live,
     this.marks = const [],
@@ -33,6 +35,12 @@ class PageFace extends StatefulWidget {
   /// false なら小さい絵だけで済ませる（ぱらぱら送っている間）
   final bool sharp;
 
+  /// 小さい絵を描く順番。並びや一覧の絵は、読んでいるページの後に回す
+  final Rank rank;
+
+  /// 本棚の表紙か。控えの絵を使い、PDF を開かずに出す
+  final bool cover;
+
   /// 拡大の倍率（描く細かさに使う）
   final double scale;
 
@@ -45,7 +53,7 @@ class PageFace extends StatefulWidget {
   static int sharpWidth(BuildContext context, double width, [double scale = 1]) {
     final px = width * scale * MediaQuery.devicePixelRatioOf(context);
     // 少しの伸び縮みで描き直さないよう 256 刻みにする
-    return math.min(3072, (px / 256).ceil() * 256);
+    return math.min(PageRenderer.maxWidth, (px / 256).ceil() * 256);
   }
 
   @override
@@ -77,7 +85,7 @@ class _PageFaceState extends State<PageFace> {
       _set(null, 0);
       _error = null;
       _load();
-    } else if (old.width != widget.width || old.scale != widget.scale || old.sharp != widget.sharp) {
+    } else if (old.width != widget.width || old.scale != widget.scale || old.sharp != widget.sharp || old.cover != widget.cover) {
       _load();
     }
   }
@@ -95,7 +103,7 @@ class _PageFaceState extends State<PageFace> {
     _at = w;
   }
 
-  int get _want => PageFace.sharpWidth(context, widget.width, widget.scale);
+  int get _want => widget.cover ? PageRenderer.coverWidth(widget.page) : PageFace.sharpWidth(context, widget.width, widget.scale);
 
   void _load() {
     _wait?.cancel();
@@ -103,8 +111,8 @@ class _PageFaceState extends State<PageFace> {
       final t = widget.renderer.peek(widget.page, PageRenderer.thumbWidth);
       if (t != null) {
         _set(t, PageRenderer.thumbWidth);
-      } else {
-        unawaited(_get(PageRenderer.thumbWidth));
+      } else if (!widget.cover || !widget.sharp) {
+        unawaited(_get(PageRenderer.thumbWidth, widget.rank));
       }
     }
     if (!widget.sharp || _want <= _at) return;
@@ -113,16 +121,22 @@ class _PageFaceState extends State<PageFace> {
       _set(now, _want);
       return;
     }
+    if (widget.cover) return unawaited(_get(_want, Rank.now));
     // 止まってから描く。送っている途中のページは描かない
-    _wait = Timer(const Duration(milliseconds: 90), () => _get(_want));
+    _wait = Timer(const Duration(milliseconds: 90), () => _get(_want, Rank.sharp));
   }
 
-  Future<void> _get(int w) async {
+  Future<void> _get(int w, Rank rank) async {
     final p = widget.page;
+    bool same() => mounted && p.src == widget.page.src && p.index == widget.page.index;
+    // 待っている間にページが変わったり、細かい絵が要らなくなったりしたら、描くのをやめる
+    bool wanted() => same() && (w == PageRenderer.thumbWidth ? _img == null : widget.sharp && w == _want);
     try {
-      final i = await widget.renderer.image(p, w);
+      final i = await (widget.cover && w == _want
+          ? widget.renderer.cover(p, wanted: wanted)
+          : widget.renderer.image(p, w, rank: rank, wanted: wanted));
       if (i == null) return;
-      if (!mounted || p.src != widget.page.src || p.index != widget.page.index || w <= _at) {
+      if (!same() || w <= _at) {
         i.dispose();
         return;
       }
@@ -148,6 +162,9 @@ class _PageFaceState extends State<PageFace> {
     );
   }
 }
+
+/// 作った曲線を線ごとに覚えておく。書き込みの多いページでも、めくるたびに作り直さない
+final _paths = Expando<Path>();
 
 /// 線をなめらかな曲線にする。書き出し（PdfOverlay）と同じ形になる。
 Path strokePath(List<Offset> p) {
@@ -194,7 +211,7 @@ class _PagePainter extends CustomPainter {
         if (s.tool != t) continue;
         final m = t == InkTool.marker;
         canvas.drawPath(
-          strokePath(s.points),
+          _paths[s] ??= strokePath(s.points),
           Paint()
             ..style = PaintingStyle.stroke
             ..strokeCap = StrokeCap.round

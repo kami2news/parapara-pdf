@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -24,7 +23,8 @@ class SyncEngine {
   final Storage store;
   final Remote remote;
 
-  static bool samePages(Doc a, Doc b) => jsonEncode(a.toJson()['pages']) == jsonEncode(b.toJson()['pages']);
+  static bool samePages(Doc a, Doc b) => 
+      a.pages.length == b.pages.length && a.pages.indexed.every((e) => e.$2.encode() == b.pages[e.$1].encode());
 
   Future<SyncResult> run() => lib.holdSweep(_run);
 

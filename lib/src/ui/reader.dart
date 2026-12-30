@@ -86,12 +86,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     WidgetsBinding.instance.addObserver(this);
     _lib.openId = widget.id;
     _page = _doc.last.clamp(0, _doc.pages.length - 1);
-    unawaited(_warm());
+    _warm();
   }
 
   @override
   void dispose() {
     _closed = true;
+    _warmer?.cancel();
     if (_full) unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     if (_lib.openId == widget.id) _lib.openId = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -106,18 +107,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
     if (s != AppLifecycleState.resumed) unawaited(_lib.flush());
   }
 
-  /// 小さい絵を先に作っておき、なぞったときに白いページが出ないようにする
-  Future<void> _warm() async {
-    final n = _doc.pages.length;
-    for (var k = 0; k < n && !_closed; k++) {
-      // いまのページの近くから外へ
-      final i = _page + (k.isEven ? k ~/ 2 : -(k ~/ 2) - 1);
-      if (i < 0 || i >= _doc.pages.length) continue;
-      try {
-        (await _r.image(_doc.pages[i], PageRenderer.thumbWidth))?.dispose();
-      } catch (_) {/* 開けないページは PageFace が知らせる */}
-      if (k > 600) return;
-    }
+  Timer? _warmer;
+
+  /// 小さい絵を先に作っておき、なぞったときに白いページが出ないようにする。
+  /// めくっている間は手を止め、落ち着いてから、いまのページの近くから外へ作る。
+  void _warm() {
+    _warmer?.cancel();
+    late final Timer me;
+    bool on() => !_closed && identical(_warmer, me);
+    me = _warmer = Timer(const Duration(milliseconds: 900), () async {
+      final n = _doc.pages.length, from = _page;
+      for (var k = 0, made = 0; k < n * 2 && made < PageRenderer.warmPages && on(); k++) {
+        final i = from + (k.isEven ? k ~/ 2 : -(k ~/ 2) - 1);
+        if (i < 0 || i >= _doc.pages.length) continue;
+        made++;
+        try {
+          (await _r.image(_doc.pages[i], PageRenderer.thumbWidth, rank: Rank.warm, wanted: on))?.dispose();
+        } catch (_) {/* 開けないページは PageFace が知らせる */}
+      }
+    });
   }
 
   /// ページだけの画面に切り替える。もう一度押すと戻る
@@ -133,6 +141,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
   void _go(int p) {
     if (p == _page || p < 0 || p >= _doc.pages.length) return;
     setState(() => _page = p);
+    _warm();
     if (!_scrub) _lib.put(_doc.copyWith(last: p));
   }
 
@@ -231,9 +240,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> with WidgetsBinding
           return p.isEmpty ? const [] : _lib.photos(p);
         case 'pdf':
           final out = <PageRef>[];
-          for (final (name, b) in await pickPdfs()) {
+          for (final (name, read) in await pickPdfs()) {
             if (!mounted) return const [];
-            out.addAll(await _lib.addPdf(b, askPassword: passwordAsker(context, name)));
+            final ask = passwordAsker(context, name);
+            out.addAll(await _lib.addPdf(await read(), askPassword: ask));
           }
           return out;
         default:

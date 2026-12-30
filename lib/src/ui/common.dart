@@ -171,9 +171,12 @@ AskPassword passwordAsker(BuildContext context, String name) => (again) => askTe
       secret: true,
     );
 
-Future<List<(String, Uint8List)>> pickPdfs() async {
+/// 選んだ PDF。中身は使うときに 1 冊ずつ読む（まとめてメモリに載せない）
+typedef PdfFile = (String, Future<Uint8List> Function());
+
+Future<List<PdfFile>> pickPdfs() async {
   final f = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
-  return [for (final x in f) (titleOf(x.name), await x.readAsBytes())];
+  return [for (final x in f) (titleOf(x.name), x.readAsBytes)];
 }
 
 String titleOf(String file) => file.replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), '');

@@ -184,7 +184,9 @@ class StageState extends State<Stage> with SingleTickerProviderStateMixin {
         for (final e in _rects(v).entries) {
           if (!mounted || widget.current != at) return;
           try {
-            (await widget.renderer.image(widget.pages[e.key], PageFace.sharpWidth(context, e.value.width)))?.dispose();
+            (await widget.renderer.image(widget.pages[e.key], PageFace.sharpWidth(context, e.value.width),
+                    rank: Rank.ahead, wanted: () => mounted && widget.current == at && !widget.scrubbing))
+                ?.dispose();
           } catch (_) {/* 開けないページは PageFace が知らせる */}
         }
       }

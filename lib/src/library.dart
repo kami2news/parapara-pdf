@@ -69,19 +69,32 @@ abstract class Storage {
   Future<void> saveSetting(String key, String value);
   Future<void> putPdf(String id, Uint8List bytes);
   Future<Uint8List?> getPdf(String id);
+
+  /// PDF をファイルとして置くか。そうなら、中身をメモリに載せずに開ける
+  bool get files => false;
+  Future<String?> pdfPath(String id) async => null;
   Future<void> deletePdf(String id);
   Future<List<String>> pdfIds();
+
+  /// 本棚に出す絵の控え
+  Future<Uint8List?> getCover(String key) async => null;
+  Future<void> putCover(String key, Uint8List png) async {}
+
+  /// [keep] にない控えを消す
+  Future<void> sweepCovers(Set<String> keep) async {}
 }
 
-class HiveStorage implements Storage {
-  HiveStorage._(this._docs, this._settings, this._blobs);
+class HiveStorage extends Storage {
+  HiveStorage._(this._docs, this._settings, this._covers, this._blobs);
+  final LazyBox<Uint8List> _covers;
   final Box<String> _docs;
   final Box<String> _settings;
   final BlobStore _blobs;
 
   static Future<HiveStorage> open() async {
     final blobs = await BlobStore.open();
-    return HiveStorage._(await Hive.openBox<String>('parapara_docs'), await Hive.openBox<String>('parapara_settings'), blobs);
+    return HiveStorage._(await Hive.openBox<String>('parapara_docs'), await Hive.openBox<String>('parapara_settings'),
+        await Hive.openLazyBox<Uint8List>('parapara_covers'), blobs);
   }
 
   @override
@@ -99,14 +112,31 @@ class HiveStorage implements Storage {
   @override
   Future<Uint8List?> getPdf(String id) => _blobs.get(id);
   @override
+  bool get files => BlobStore.files;
+  @override
+  Future<String?> pdfPath(String id) => _blobs.path(id);
+  @override
+  Future<Uint8List?> getCover(String key) => _covers.get(key);
+  @override
+  Future<void> putCover(String key, Uint8List png) => _covers.put(key, png);
+  @override
+  Future<void> sweepCovers(Set<String> keep) => _covers.deleteAll([for (final k in _covers.keys) if (!keep.contains(k)) k]);
+  @override
   Future<void> deletePdf(String id) => _blobs.delete(id);
   @override
   Future<List<String>> pdfIds() => _blobs.ids();
 }
 
-class MemoryStorage implements Storage {
+class MemoryStorage extends Storage {
   final docs = <String, String>{}, settings = <String, String>{};
   final pdfs = <String, Uint8List>{};
+  final covers = <String, Uint8List>{};
+  @override
+  Future<Uint8List?> getCover(String key) async => covers[key];
+  @override
+  Future<void> putCover(String key, Uint8List png) async => covers[key] = png;
+  @override
+  Future<void> sweepCovers(Set<String> keep) async => covers.removeWhere((k, _) => !keep.contains(k));
   @override
   Map<String, String> loadDocs() => docs;
   @override
@@ -120,7 +150,7 @@ class MemoryStorage implements Storage {
   @override
   Future<void> putPdf(String id, Uint8List bytes) async => pdfs[id] = bytes;
   @override
-  Future<Uint8List?> getPdf(String id) async => pdfs[id];
+  Future<Uint8List?> getPdf(String id) async => pdfs[id] == null ? null : Uint8List.fromList(pdfs[id]!);
   @override
   Future<void> deletePdf(String id) async => pdfs.remove(id);
   @override
@@ -128,7 +158,10 @@ class MemoryStorage implements Storage {
 }
 
 final storageProvider = Provider<Storage>((ref) => throw UnimplementedError());
-final rendererProvider = Provider<PageRenderer>((ref) => PageRenderer(ref.watch(storageProvider).getPdf));
+final rendererProvider = Provider<PageRenderer>((ref) {
+  final s = ref.watch(storageProvider);
+  return PageRenderer(s.getPdf, pathOf: s.pdfPath, loadCover: s.getCover, saveCover: s.putCover);
+});
 final libraryProvider = NotifierProvider<Library, LibraryState>(Library.new);
 
 /// パスワードを聞く。null なら取り込みをキャンセル。
@@ -198,7 +231,7 @@ class Library extends Notifier<LibraryState> {
   Future<void> _save(String id) async {
     _pending.remove(id)?.cancel();
     final d = state.docs[id];
-    if (d != null) await _s.saveDoc(id, jsonEncode(d.toJson()));
+    if (d != null) await _s.saveDoc(id, d.encode());
   }
 
   Map<String, Doc> get docs => state.docs;
@@ -273,36 +306,53 @@ class Library extends Notifier<LibraryState> {
   }
 
   /// PDF を保存して、そのページの並びを返す
-  Future<List<PageRef>> addPdf(Uint8List bytes, {bool memo = false, AskPassword? askPassword}) async {
-    final src = newId();
+  Future<List<PageRef>> addPdf(Uint8List bytes, {bool memo = false, AskPassword? askPassword}) =>
+      holdSweep(() => _addPdf(bytes, memo, askPassword));
+
+  Future<List<PageRef>> _addPdf(Uint8List bytes, bool memo, AskPassword? askPassword) async {
+    var src = newId();
     var asked = 0;
     var canceled = false;
-    final PdfDocument d;
-    try {
-      d = await PdfDocument.openData(
-        Uint8List.fromList(bytes),
-        sourceName: src,
-        passwordProvider: () async {
-          final p = await askPassword?.call(asked++ > 0);
-          if (p == null) canceled = true;
-          return p;
-        },
-      );
-    } catch (_) {
-      if (canceled && askPassword != null) throw PasswordCanceled();
-      rethrow;
+    Future<String?> password() async {
+      final p = await askPassword?.call(asked++ > 0);
+      if (p == null) canceled = true;
+      return p;
     }
+
+    // ファイルに置けるなら、先に置いてからそれを開く。大きい PDF の写しをメモリに作らない
+    final files = _s.files;
+    if (files) await _s.putPdf(src, bytes);
+    PdfDocument? d;
+    var kept = false;
+    Uint8List? open;
     try {
-      final pages = [
-        for (final p in d.pages)
-          PageRef(id: newId(), src: src, index: p.pageNumber - 1, width: p.width, height: p.height, memo: memo)
-      ];
-      if (pages.isEmpty) throw const FormatException('ページのない PDF です');
+      try {
+        d = files
+            ? await PdfDocument.openFile((await _s.pdfPath(src))!, passwordProvider: password)
+            : await PdfDocument.openData(Uint8List.fromList(bytes),
+                allowDataOwnershipTransfer: true, sourceName: src, passwordProvider: password);
+      } catch (_) {
+        if (canceled && askPassword != null) throw PasswordCanceled();
+        rethrow;
+      }
+      if (d.pages.isEmpty) throw const FormatException('ページのない PDF です');
+      final sizes = [for (final p in d.pages) (p.pageNumber - 1, p.width, p.height)];
       // パスワードで開いた物は、次から聞かなくて済むように外して保存する
-      await _s.putPdf(src, asked > 0 ? await d.encodePdf(removeSecurity: true) : bytes);
-      return pages;
+      if (asked > 0) open = await d.encodePdf(removeSecurity: true);
+      kept = asked == 0;
+      if (!kept || !files) {
+        final old = src;
+        await d.dispose();
+        d = null;
+        if (files) await _s.deletePdf(old);
+        src = newId();
+        await _s.putPdf(src, open ?? bytes);
+        kept = true;
+      }
+      return [for (final (i, w, h) in sizes) PageRef(id: newId(), src: src, index: i, width: w, height: h, memo: memo)];
     } finally {
-      await d.dispose();
+      await d?.dispose();
+      if (!kept && files) await _s.deletePdf(src);
     }
   }
 
@@ -346,8 +396,13 @@ class Library extends Notifier<LibraryState> {
     final used = {for (final d in state.docs.values) for (final p in d.pages) p.src};
     for (final id in await _s.pdfIds()) {
       if (used.contains(id)) continue;
-      ref.read(rendererProvider).forget(id);
+      await ref.read(rendererProvider).forget(id);
       await _s.deletePdf(id);
     }
+    // 控えは、表紙と、次に候補として出すページの分だけ残す
+    await _s.sweepCovers({
+      for (final d in state.docs.values)
+        if (d.pages.isNotEmpty) ...[PageRenderer.coverKey(d.pages.first), PageRenderer.coverKey(d.pages[d.last.clamp(0, d.pages.length - 1)])]
+    });
   }
 }

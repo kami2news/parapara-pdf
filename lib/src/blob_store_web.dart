@@ -6,6 +6,8 @@ import 'package:web/web.dart' as web;
 
 /// PDF 本体の置き場。Web ではブラウザの中（IndexedDB）。
 class BlobStore {
+  /// ファイルとして置くか
+  static const files = false;
   BlobStore._(this._box);
   final LazyBox<Uint8List> _box;
 
@@ -19,6 +21,9 @@ class BlobStore {
 
   Future<void> put(String id, Uint8List bytes) => _box.put(id, bytes);
   Future<Uint8List?> get(String id) => _box.get(id);
+  Future<String?> path(String id) async => null;
   Future<void> delete(String id) => _box.delete(id);
   Future<List<String>> ids() async => [for (final k in _box.keys) '$k'];
 }
+
+Future<int> fileLength(String path) async => 0;

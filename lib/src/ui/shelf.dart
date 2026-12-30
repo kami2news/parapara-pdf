@@ -7,7 +7,6 @@
 //   使う部品    = Km1EmptyState。移動先が設定だけなので Km1Shell は使わない。本（DocCover）は自作
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,7 +29,7 @@ class ShelfScreen extends ConsumerStatefulWidget {
   ConsumerState<ShelfScreen> createState() => _ShelfScreenState();
 }
 
-class _ShelfScreenState extends ConsumerState<ShelfScreen> {
+class _ShelfScreenState extends ConsumerState<ShelfScreen> with WidgetsBindingObserver {
   bool _settingsOpen = false;
 
   /// 1 段に入りきらないフォルダーのうち、すべて見せている物
@@ -47,8 +46,13 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_lib.sweep());
-    _life = AppLifecycleListener(onResume: () => ref.read(accountProvider.notifier).sync());
+    _life = AppLifecycleListener(
+      onResume: () => ref.read(accountProvider.notifier).sync(),
+      // 裏に回ったら絵を手放す。抱えたままだと、端末に終わらされやすい
+      onHide: () => isTouchOs ? ref.read(rendererProvider).relax() : null,
+    );
     // 画面を出さずに済むなら、開いたときに同期する
     WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? ref.read(accountProvider.notifier).sync() : null);
   }
@@ -57,11 +61,15 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _life.dispose();
     _find.dispose();
     _findFocus.dispose();
     super.dispose();
   }
+
+  @override
+  void didHaveMemoryPressure() => ref.read(rendererProvider).relax();
 
   Future<void> _open(Doc d) async {
     _lib.put(d.copyWith(opened: DateTime.now()));
@@ -71,13 +79,14 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
     unawaited(ref.read(accountProvider.notifier).sync());
   }
 
-  Future<void> _import(List<(String, Uint8List)> files) async {
+  Future<void> _import(List<PdfFile> files) async {
     Doc? last;
     var ok = 0;
     final bad = <String>[];
-    for (final (name, bytes) in files) {
+    for (final (name, read) in files) {
       try {
-        last = await _lib.importPdf(name, bytes, askPassword: passwordAsker(context, name));
+        final ask = passwordAsker(context, name);
+        last = await _lib.importPdf(name, await read(), askPassword: ask);
         ok++;
       } on PasswordCanceled {
         continue;
@@ -185,7 +194,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
                 setState(() => _dropping = false);
                 final f = [
                   for (final x in d.files)
-                    if (x.name.toLowerCase().endsWith('.pdf')) (titleOf(x.name), await x.readAsBytes())
+                    if (x.name.toLowerCase().endsWith('.pdf')) (titleOf(x.name), x.readAsBytes)
                 ];
                 if (!context.mounted) return;
                 if (f.isEmpty) return toast(context, 'PDF のファイルを置いてください。');
@@ -244,7 +253,7 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
             else if (hits.isEmpty)
               Km1EmptyState(title: '「${_query.trim()}」に合う書類はありません', body: '名前の一部だけでも探せます。')
             else if (q.isNotEmpty)
-              _group(c, '見つかった書類', hits, width, wide, all: true)
+              ..._group(c, '見つかった書類', hits, width, wide, all: true)
             else ...[
               if (last != null) ...[
                 Align(alignment: Alignment.centerLeft, child: LastOpened(key: ValueKey('last-${last.id}'), doc: last, onOpen: () => _open(last))),
@@ -273,9 +282,17 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
 
   /// フォルダーごとの段。冊数の少ないフォルダーは、入るだけ同じ段に並べて間延びを防ぐ
   List<Widget> _groups(Km1Colors c, List<String> folders, List<Doc> all, double width, bool wide) {
-    if (folders.isEmpty) return [_group(c, 'すべての書類', all, width, wide, all: true)];
+    if (folders.isEmpty) return _group(c, 'すべての書類', all, width, wide, all: true);
     const between = Km1Space.xxxl + Km1Space.lg;
-    final lines = <List<Widget>>[];
+    // 画面の外の段は組み立てない。冊数が増えても重くならないよう、1 段ずつ並びに入れる
+    final out = <Widget>[];
+    var line = <Widget>[];
+    void close() {
+      if (line.isEmpty) return;
+      out.addAll([Row(crossAxisAlignment: CrossAxisAlignment.start, children: line), const SizedBox(height: Km1Space.xl)]);
+      line = [];
+    }
+
     var used = double.infinity;
     for (final f in [...folders, '']) {
       final docs = [for (final d in all) if (d.folder == f) d];
@@ -283,37 +300,43 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
       final w = docs.fold(-_gap, (n, d) => n + _gap + _span(d, width, wide));
       final name = f.isEmpty ? 'フォルダーなし' : f;
       if (w <= width) {
-        final item = SizedBox(width: math.min(width, math.max(w, 120)), child: _group(c, name, docs, width, wide, all: true));
+        final item = SizedBox(width: math.min(width, math.max(w, 120)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: _group(c, name, docs, width, wide, all: true)));
         if (used + between + w <= width) {
-          lines.last.addAll([const SizedBox(width: between), item]);
+          line.addAll([const SizedBox(width: between), item]);
           used += between + w;
         } else {
-          lines.add([item]);
+          close();
+          line.add(item);
           used = math.max(w, 120);
         }
       } else {
-        lines.add([Expanded(child: _group(c, name, docs, width, wide, all: _spread.contains(f), onSpread: () => setState(() => _spread.contains(f) ? _spread.remove(f) : _spread.add(f))))]);
+        close();
+        out.addAll(_group(c, name, docs, width, wide,
+            all: _spread.contains(f), onSpread: () => setState(() => _spread.contains(f) ? _spread.remove(f) : _spread.add(f))));
+        out.add(const SizedBox(height: Km1Space.xl));
         used = double.infinity;
       }
     }
-    return [
-      for (final l in lines) ...[Row(crossAxisAlignment: CrossAxisAlignment.start, children: l), const SizedBox(height: Km1Space.xl)],
-    ];
+    close();
+    return out;
   }
 
   /// 見出しと表紙の並び。[all] でなければ 1 段に入るだけ見せる
-  Widget _group(Km1Colors c, String name, List<Doc> docs, double width, bool wide, {required bool all, VoidCallback? onSpread}) {
-    var shown = docs;
-    if (!all) {
-      var used = 0.0, k = 0;
-      for (final d in docs) {
-        used += (k == 0 ? 0 : _gap) + _span(d, width, wide);
-        if (used > width && k > 0) break;
-        k++;
+  List<Widget> _group(Km1Colors c, String name, List<Doc> docs, double width, bool wide, {required bool all, VoidCallback? onSpread}) {
+    final rows = <List<Doc>>[];
+    var used = double.infinity;
+    for (final d in docs) {
+      final w = _span(d, width, wide);
+      if (used + _gap + w > width) {
+        if (!all && rows.isNotEmpty) break;
+        rows.add([d]);
+        used = w;
+      } else {
+        rows.last.add(d);
+        used += _gap + w;
       }
-      shown = docs.sublist(0, k);
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return [
       ConstrainedBox(
         constraints: BoxConstraints(minHeight: context.km1Target),
         child: Row(children: [
@@ -332,20 +355,25 @@ class _ShelfScreenState extends ConsumerState<ShelfScreen> {
         ]),
       ),
       const SizedBox(height: Km1Space.xs),
-      Wrap(spacing: _gap, runSpacing: Km1Space.md, children: [
-        for (final d in shown)
-          SizedBox(
-            width: _span(d, width, wide),
-            child: DocCover(
-                key: ValueKey(d.id),
-                doc: d,
-                face: _face(d, width, wide),
-                height: wide ? 208 : 176,
-                onOpen: () => _open(d),
-                onMenu: () => _menu(d)),
-          ),
-      ]),
-    ]);
+      for (final (i, row) in rows.indexed) ...[
+        if (i > 0) const SizedBox(height: Km1Space.md),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          for (final (k, d) in row.indexed) ...[
+            if (k > 0) const SizedBox(width: _gap),
+            SizedBox(
+              width: _span(d, width, wide),
+              child: DocCover(
+                  key: ValueKey(d.id),
+                  doc: d,
+                  face: _face(d, width, wide),
+                  height: wide ? 208 : 176,
+                  onOpen: () => _open(d),
+                  onMenu: () => _menu(d)),
+            ),
+          ],
+        ]),
+      ],
+    ];
   }
 
   /// 題名・探す・追加の 1 行
@@ -468,7 +496,7 @@ class LastOpened extends ConsumerWidget {
               child: Row(children: [
                 Container(
                   foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
-                  child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: w),
+                  child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: w, cover: true),
                 ),
                 const SizedBox(width: Km1Space.lg),
                 Expanded(
@@ -580,7 +608,7 @@ class _DocCoverState extends ConsumerState<DocCover> {
                 color: paperColor,
                 foregroundDecoration: BoxDecoration(border: Border.all(color: c.stroke)),
                 alignment: Alignment.center,
-                child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: _peek == null, showNotes: false),
+                child: PageFace(page: p, renderer: ref.watch(rendererProvider), width: fit, sharp: _peek == null, cover: _peek == null, showNotes: false),
               ),
             ),
           ),
