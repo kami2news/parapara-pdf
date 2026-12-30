@@ -28,7 +28,7 @@ void main() {
     await lib.importPdf('ほかの本', await f.readAsBytes());
     await lib.importPdf('スキャンの本', await f.readAsBytes());
     await wait(4000);
-    say('本棚 画面 ${t.view.physicalSize} x${t.view.devicePixelRatio}');
+    say('本棚 画面 ${t.view.physicalSize.width.round()}×${t.view.physicalSize.height.round()}');
     Doc doc() => lib.state.docs.values.firstWhere((d) => d.title == 'スキャンの本');
     await t.tap(find.descendant(of: find.byType(LastOpened), matching: find.text('スキャンの本')));
     await wait(4000);
@@ -85,8 +85,14 @@ void main() {
     b.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await wait(2500);
     say('裏から戻った');
+    await t.tap(find.text('ペン'));
+    await wait(500);
+    await t.tap(find.text('このペンを登録'));
+    await wait(500);
     print('VERIFY SHOT');
-    await wait(6000);
+    for (var i = 0; i < 12; i++) {
+      await wait(1000);
+    }
     say('終わり');
   }, timeout: const Timeout(Duration(minutes: 15)));
 }
