@@ -1,0 +1,44 @@
+# メモリ 2 GB の Android（エミュレーター）で、重い本を動かして確かめる
+name: verify-android
+on: {push: {branches: [verify-android]}}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: 新しい版・画面, test: ui, old: ''}
+          - {name: 新しい版・中身, test: engine, old: ''}
+          - {name: 改善前・中身, test: engine, old: d108966}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - if: matrix.old != ''
+        run: |
+          git checkout ${{ matrix.old }} -- lib
+          sed -i 's/EXPORT(/exportPdf(/; s/EXTRA)/)/' integration_test/engine_test.dart
+          rm integration_test/ui_test.dart
+      - run: sed -i "s/EXPORT(/exportPdfFile(/; s/EXTRA)/, 'x.pdf')/" integration_test/engine_test.dart
+      - run: pip install pillow img2pdf && python3 verify/make_scan.py
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 21}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: 3.50.4, cache: true}
+      - run: flutter pub get && flutter build apk --profile --target-platform android-x64 --target=integration_test/${{ matrix.test }}_test.dart
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 2048M
+          disk-size: 8000M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash verify/run.sh ${{ matrix.test }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "shot-${{ matrix.test }}${{ matrix.old }}", path: 'shot-*.png', if-no-files-found: ignore}
